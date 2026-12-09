@@ -8,7 +8,11 @@ import { DEFAULT_APPS, STORAGE_KEY, isBuiltinApp } from './constants'
 import { loadShared, saveShared, settingsMessage, type SharedSettings } from './sharedSettings'
 import { fetchProfileName, getTeamsIdentity, loadIdentity, nameFromEmail, saveIdentity, type Identity } from './teamsIdentity'
 import type { AppConfig } from './types'
-import { storageSet } from './safeStorage'
+import { storageGet, storageSet } from './safeStorage'
+import { PlannerView } from './components/PlannerView'
+
+type HomeView = 'work' | 'apps'
+const VIEW_KEY = 'reliability-hub-view'
 
 const ANIM_CLASSES = [
   'animate-enter',
@@ -63,6 +67,8 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [activeApp, setActiveApp] = useState<AppConfig | null>(null)
   const [manualApp, setManualApp] = useState<AppConfig | null>(null)
+  const [view, setViewState] = useState<HomeView>(() => (storageGet(VIEW_KEY) === 'apps' ? 'apps' : 'work'))
+  const setView = (v: HomeView) => { setViewState(v); storageSet(VIEW_KEY, v) }
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [shared, setSharedState] = useState<SharedSettings>(loadShared)
   const sharedRef = useRef(shared)
@@ -308,7 +314,23 @@ export default function App() {
           onFullscreenToggle={toggleFullscreen}
         />
 
-        <main className="flex-1 flex flex-col items-center justify-center overflow-y-auto scroll-thin">
+        <main className="flex-1 flex flex-col overflow-y-auto scroll-thin pt-20">
+          {/* Home switch: My Work (Planner tasks + STR log) or the app tiles. */}
+          <div className="flex justify-center mb-6 shrink-0">
+            <div className="flex p-1 rounded-lg bg-slate-200/70 text-sm font-semibold">
+              {([['work', 'My Work'], ['apps', 'Apps']] as const).map(([v, label]) => (
+                <button key={v} onClick={() => setView(v)}
+                  className={`px-4 py-1.5 rounded-md transition ${view === v ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500 hover:text-slate-800'}`}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {view === 'work' ? (
+            <PlannerView flowUrl={shared.aiRouterUrl} onOpenSettings={() => setSettingsOpen(true)} />
+          ) : (
+          <div className="flex-1 flex flex-col items-center justify-center">
           <div className="mb-10 text-center animate-enter">
             <h1 className="text-3xl font-bold text-slate-900">Reliability Shell</h1>
             <p className="text-sm text-slate-400 mt-2">Select an application to launch</p>
@@ -341,6 +363,8 @@ export default function App() {
                 Open Settings
               </button>
             </div>
+          )}
+          </div>
           )}
         </main>
 

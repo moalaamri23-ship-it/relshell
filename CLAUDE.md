@@ -138,6 +138,33 @@ email (`emailFromTeams`), because that email names the copy.
   upgrading and import as a second set.
 - The owner keeps importing the base zip; a download from the panel makes them a second set.
 
+## My Work (Planner + STR log)
+
+The home screen has two views, **My Work** (default) and **Apps** (`localStorage["reliability-hub-view"]`).
+My Work (`src/components/PlannerView.tsx`, `src/planner.ts`) shows the engineer's own Planner tasks in the
+active plan (Management Platform 2026, TPR team) through router task `planner` (AI Router v1.7):
+
+| op | Reply |
+|---|---|
+| `tasks` | `{plan, buckets, categories, tasks}`: "List my tasks", kept to the `PlannerPlans` row with IsActive = Yes |
+| `task_details` | Planner description + checklist (loaded when a task is expanded) |
+| `str_get` | rows of the **Swift Technical Response** list by `InternalSequenceNumber` (max 50 per call) |
+| `str_update` | writes only `Description`, `Status`, `StatusDate`, `Engineering_x0020_Hours`; `IF-MATCH` etag, 409 when changed |
+
+- **Planner is the daily to-do list; the STR list is the log.** Many tasks per STR. Finishing a task never
+  closes its STR. Tasks whose title carries `STR_YYYY_NNNN` (any `_`/`-`/space spelling) are grouped under
+  their STR row; 2023 ids have 3 digits, 2026 ids 4, so lookups send both spellings (`strKey` = `2026_272`).
+- STR `Description` is **one running summary** of the work (plain text, numbered points) whose last line is
+  `In-progress` until the row is closed, then `Completed`. The shell adds that line itself (`withStatusLine`)
+  and strips any the model writes.
+- **Log to STR** / **Close STR** (`StrDialog.tsx`): pick tasks + notes → AI draft (router `chat`, tier
+  `strong`, no tools) → editable → old/new preview → Apply. Nothing is written without Apply. Log never sets
+  Completed/Cancelled; Close sets Completed + Status Date and warns about open tasks. Hours field adds to the total.
+- Other lists for later: TR = `Technical Request Tracking`, FIR = `Field Inspection Reports Troubleshooting`
+  (TPR site). Planner labels: slot names in TPR list `ActivePlan_Labels` (category9 = Swift Technical
+  Response, category15 = Deferral & Waiver …), fallback copy in `planner.ts`.
+- The last answer is cached (`localStorage["reliability-hub-planner"]`) and shown while refreshing.
+
 ## Install page (PWA)
 
 `/downloadapp` is `public/downloadapp.html`, a static page shared in Teams so
