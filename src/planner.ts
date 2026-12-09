@@ -318,6 +318,22 @@ export const loadCache = (): { data: PlannerData; strs: Map<string, StrRow> } | 
 export const saveCache = (data: PlannerData, strs: Map<string, StrRow>) =>
   storageSet(CACHE_KEY, JSON.stringify({ data, strs: [...strs] } satisfies Cache))
 
+/** Task details already loaded, so expanding a task after a reload shows them at once. */
+const DETAILS_KEY = 'reliability-hub-planner-details'
+const DETAILS_MAX = 300
+
+export const loadDetailsCache = (): Map<string, TaskDetails> => {
+  try {
+    const raw = storageGet(DETAILS_KEY)
+    return new Map(raw ? (JSON.parse(raw) as [string, TaskDetails][]) : [])
+  } catch { return new Map() }
+}
+
+export const saveDetailsCache = (details: Map<string, TaskDetails | null>) => {
+  const kept = [...details].filter((e): e is [string, TaskDetails] => !!e[1]).slice(-DETAILS_MAX)
+  storageSet(DETAILS_KEY, JSON.stringify(kept))
+}
+
 export const today = () => {
   const d = new Date()
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`

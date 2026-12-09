@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { StrDialog } from './StrDialog'
 import {
-  fetchMyTasks, fetchStrRows, fetchTaskDetails, fmtDate, isDone, loadCache, saveCache, strFromTitle,
+  fetchMyTasks, fetchStrRows, fetchTaskDetails, fmtDate, isDone, loadCache, loadDetailsCache, saveCache,
+  saveDetailsCache, strFromTitle,
   taskLabels, titleWithoutStr, RouterError, STR_LIST_URL,
   type PlannerData, type PlannerTask, type StrRef, type StrRow, type TaskDetails,
 } from '../planner'
@@ -34,7 +35,9 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
   const [error, setError] = useState('')
   const [show, setShow] = useState<Show>('open')
   const [query, setQuery] = useState('')
-  const [details, setDetails] = useState<Map<string, TaskDetails | null>>(new Map())
+  const [details, setDetails] = useState<Map<string, TaskDetails | null>>(loadDetailsCache)
+  // Details fetched fresh this session; cached ones show at once and refresh quietly once.
+  const fresh = useRef(new Set<string>())
   const [expanded, setExpanded] = useState<string | null>(null)
   const [dialog, setDialog] = useState<{ group: StrGroup; mode: 'log' | 'close' } | null>(null)
 
@@ -78,19 +81,31 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
     return rows.get(ref.key)
   }
 
+  const detailsRef = useRef(details)
+
+  /** Fetch details not yet fetched this session. A failed refresh keeps the cached copy. */
   const loadDetails = async (ids: string[]) => {
-    const missing = ids.filter(id => !details.has(id))
-    const got = await Promise.all(missing.map(id =>
+    const todo = ids.filter(id => !fresh.current.has(id))
+    todo.forEach(id => fresh.current.add(id))
+    const got = await Promise.all(todo.map(id =>
       fetchTaskDetails(flowUrl, id).then(d => [id, d] as const).catch(() => [id, null] as const)))
-    const next = new Map(details)
-    for (const [id, d] of got) next.set(id, d)
+    const next = new Map(detailsRef.current)
+    for (const [id, d] of got) {
+      if (d) next.set(id, d)
+      else {
+        fresh.current.delete(id) // retry on the next expand
+        if (!next.has(id)) next.set(id, null)
+      }
+    }
+    detailsRef.current = next
     setDetails(next)
+    if (got.length) saveDetailsCache(next)
     return next
   }
 
   const toggleTask = (id: string) => {
     setExpanded(cur => (cur === id ? null : id))
-    if (!details.has(id)) loadDetails([id])
+    loadDetails([id])
   }
 
   const bucketName = useMemo(() => new Map((data?.buckets ?? []).map(b => [b.id, b.name])), [data])

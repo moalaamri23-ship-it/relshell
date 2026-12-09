@@ -327,10 +327,12 @@ export default function App() {
             </div>
           </div>
 
-          {view === 'work' ? (
+          {/* Both views stay mounted: switching only hides one, so My Work keeps its
+              loaded tasks and details, and the tiles do not replay their entry animation. */}
+          <div className={view === 'work' ? 'contents' : 'hidden'}>
             <PlannerView flowUrl={shared.aiRouterUrl} onOpenSettings={() => setSettingsOpen(true)} />
-          ) : (
-          <div className="flex-1 flex flex-col items-center justify-center">
+          </div>
+          <div className={view === 'apps' ? 'flex-1 flex flex-col items-center justify-center' : 'hidden'}>
           <div className="mb-10 text-center animate-enter">
             <h1 className="text-3xl font-bold text-slate-900">Reliability Shell</h1>
             <p className="text-sm text-slate-400 mt-2">Select an application to launch</p>
@@ -365,7 +367,6 @@ export default function App() {
             </div>
           )}
           </div>
-          )}
         </main>
 
         {settingsOpen && (
