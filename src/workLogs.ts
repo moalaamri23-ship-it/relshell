@@ -500,8 +500,13 @@ export const TPR_SUPERVISORS = {
   b2b: { email: 'Ahmed_AlBusaidi2@oxy.com', name: 'Al Busaidi, Ahmed S' },
 }
 
+/**
+ * True only for columns titled "TPR Supervisor" (e.g. TR's TPRSupervisorsName).
+ * FIR's "Technical Review" shares the internal name `TPRSupervisor` but is a peer
+ * technical reviewer picked via PeoplePicker, never auto-filled with the supervisor.
+ */
 export const isSupervisorField = (f: WorkField) =>
-  USER_TYPES.includes(f.type) && /supervisor/i.test(f.name)
+  USER_TYPES.includes(f.type) && /supervisor/i.test(f.title)
 
 export const resolveInSeatSupervisor = async (flowUrl: string): Promise<{ user: SiteUser; note: string }> => {
   const tips = await fetchMailTips(flowUrl, [TPR_SUPERVISORS.primary.email])
