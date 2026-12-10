@@ -170,8 +170,12 @@ active plan (Management Platform 2026, TPR team) through router task `planner` (
   `task_update` sets percentComplete 100 (unticking a done task sets 0). Nothing touches the STR list.
 - **Task history**: completed tasks leave the main list. Each STR group and bucket ends with a collapsed
   "Task history (n)" fold (newest first). Closed STRs and buckets with nothing open hide unless searching.
+- **Task hours = the checklist.** TPR convention: a task's hours spent are one unticked checklist item titled
+  with the number ("2"); `hoursOf()` reads the first numeric item. The editor shows it as an Hours field; other
+  checklist items are sent back unchanged. The STR row's `Engineering_x0020_Hours` is a separate number, typed in
+  Log to STR (adds to the total); it is never summed from task hours.
 - **Edit task** (`TaskEditor.tsx`, any task, manual, no AI): title, bucket, progress, dates, labels, notes,
-  checklist, links. Save sends only changed fields. Priority, assignees and repeat stay in Planner (the
+  hours, links. Save sends only changed fields. Priority, assignees and repeat stay in Planner (the
   connector cannot write them). If Planner keeps a removed checklist item or link, the panel says so.
 - **Sticky notes** (`StickyNotes.tsx`, `src/taskNotes.ts`): the engineer's own quick notes per task, on this device only
   (`localStorage["reliability-hub-task-notes"]`, keyed by Planner task id; never written to Planner or the STR list).
