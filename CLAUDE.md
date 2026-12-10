@@ -164,6 +164,10 @@ active plan (Management Platform 2026, TPR team) through router task `planner` (
   (TPR site). Planner labels: slot names in TPR list `ActivePlan_Labels` (category9 = Swift Technical
   Response, category15 = Deferral & Waiver …), fallback copy in `planner.ts`.
 - The last answer is cached (`localStorage["reliability-hub-planner"]`) and shown while refreshing.
+- **Sticky notes** (`StickyNotes.tsx`, `src/taskNotes.ts`): the engineer's own quick notes per task, on this device only
+  (`localStorage["reliability-hub-task-notes"]`, keyed by Planner task id; never written to Planner or the STR list).
+  They are absolutely positioned on the card's top-right edge so the card never grows; the card reserves
+  `stickyReserve(n)` px on the right. A blank note peeks from the right edge on hover to add one.
 
 ## Install page (PWA)
 

@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { StrDialog } from './StrDialog'
+import { StickyNotes, stickyReserve } from './StickyNotes'
+import { loadTaskNotes } from '../taskNotes'
 import {
   fetchMyTasks, fetchStrRows, fetchTaskDetails, fmtDate, isDone, loadCache, loadDetailsCache, saveCache,
   saveDetailsCache, strFromTitle,
@@ -38,6 +40,8 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
   const [details, setDetails] = useState<Map<string, TaskDetails | null>>(loadDetailsCache)
   // Details fetched fresh this session; cached ones show at once and refresh quietly once.
   const fresh = useRef(new Set<string>())
+  // Bumped when a sticky note changes, so the cards re-read their notes.
+  const [, setNotesRev] = useState(0)
   const [expanded, setExpanded] = useState<string | null>(null)
   const [dialog, setDialog] = useState<{ group: StrGroup; mode: 'log' | 'close' } | null>(null)
 
@@ -159,12 +163,15 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
     const overdue = !done && t.dueDateTime && new Date(t.dueDateTime) < new Date(new Date().toDateString())
     const open = expanded === t.id
     const d = details.get(t.id)
+    const notes = loadTaskNotes(t.id)
     const checklist = d?.checklist
       ? (Array.isArray(d.checklist) ? d.checklist.map(c => c.value ?? {}) : Object.values(d.checklist))
       : []
     return (
-      <div key={t.id} className={`rounded-lg border bg-white ${open ? 'border-slate-300 shadow-sm' : 'border-slate-200'} transition`}>
-        <button onClick={() => toggleTask(t.id)} className="w-full text-left px-4 py-3 flex items-start gap-3">
+      <div key={t.id} className={`group relative rounded-lg border bg-white ${open ? 'border-slate-300 shadow-sm' : 'border-slate-200'} transition`}>
+        <StickyNotes taskId={t.id} notes={notes} onChange={() => setNotesRev(v => v + 1)} />
+        <button onClick={() => toggleTask(t.id)} className="w-full text-left px-4 py-3 flex items-start gap-3"
+          style={notes.length ? { paddingRight: 16 + stickyReserve(notes.length) } : undefined}>
           <span className={`mt-0.5 w-4 h-4 rounded-full border-2 shrink-0 flex items-center justify-center
             ${done ? 'bg-emerald-500 border-emerald-500' : (t.percentComplete ?? 0) > 0 ? 'border-blue-400' : 'border-slate-300'}`}>
             {done && <svg className="w-2.5 h-2.5 text-white" viewBox="0 0 12 12" fill="none"><path d="M2.5 6.5l2.5 2.5 4.5-5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>}
