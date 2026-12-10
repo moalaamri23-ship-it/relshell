@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  checklistOf, linksOf, newChecklistId, updateTask, updateTaskDetails, KNOWN_LABELS, LABEL_COLOURS, RouterError,
-  type ChecklistItem, type DetailsPatch, type PlannerData, type PlannerTask, type TaskDetails, type TaskLink,
+  checklistOf, fmtHours, hoursOf, linksOf, newChecklistId, updateTask, updateTaskDetails, KNOWN_LABELS, LABEL_COLOURS, RouterError,
+  type DetailsPatch, type PlannerData, type PlannerTask, type TaskDetails, type TaskLink,
   type TaskPatch,
 } from '../planner'
 
@@ -21,7 +21,6 @@ const PROGRESS = [
   { value: 50, label: 'In progress' },
   { value: 100, label: 'Completed' },
 ]
-const MAX_CHECKLIST = 20
 
 /** ISO date-time → yyyy-mm-dd in local time, for <input type="date">. */
 const toDateInput = (iso?: string | null) => {
@@ -38,11 +37,14 @@ const progressOf = (pc?: number) => (pc ?? 0) >= 100 ? 100 : (pc ?? 0) > 0 ? 50 
 
 /**
  * Edit every section of a Planner task by hand: title, bucket, progress, dates,
- * labels, notes, checklist and links. Save sends only what changed. Priority,
+ * labels, notes, hours and links. Hours live in the checklist (one item titled
+ * with the number, the TPR convention); other checklist items are kept as they
+ * are. Save sends only what changed. Priority,
  * assignees and repeat are left to Planner (the connector cannot write them).
  */
 export const TaskEditor = ({ flowUrl, task, data, details, onClose, onSaved, reloadDetails }: Props) => {
   const startList = useMemo(() => checklistOf(details), [details])
+  const startHours = useMemo(() => hoursOf(details), [details])
   const startLinks = useMemo(() => linksOf(details), [details])
   const startCats = useMemo(() => new Set(Object.entries(task.appliedCategories ?? {}).filter(([, on]) => on).map(([k]) => k)), [task])
 
@@ -53,8 +55,7 @@ export const TaskEditor = ({ flowUrl, task, data, details, onClose, onSaved, rel
   const [due, setDue] = useState(toDateInput(task.dueDateTime))
   const [cats, setCats] = useState<Set<string>>(startCats)
   const [notes, setNotes] = useState(details?.description ?? '')
-  const [list, setList] = useState<ChecklistItem[]>(startList)
-  const [newItem, setNewItem] = useState('')
+  const [hours, setHours] = useState(startHours.hours !== undefined ? fmtHours(startHours.hours) : '')
   const [links, setLinks] = useState<TaskLink[]>(startLinks)
   const [newLink, setNewLink] = useState({ url: '', alias: '' })
   const [busy, setBusy] = useState(false)
@@ -69,9 +70,12 @@ export const TaskEditor = ({ flowUrl, task, data, details, onClose, onSaved, rel
     if (filled.current || !detailsLoaded) return
     filled.current = true
     setNotes(details?.description ?? '')
-    setList(startList)
+    setHours(startHours.hours !== undefined ? fmtHours(startHours.hours) : '')
     setLinks(startLinks)
-  }, [detailsLoaded, details, startList, startLinks])
+  }, [detailsLoaded, details, startHours, startLinks])
+
+  const hoursValue = hours.trim() === '' ? undefined : Number(hours.replace(',', '.'))
+  const hoursBad = hoursValue !== undefined && (!isFinite(hoursValue) || hoursValue <= 0 || hoursValue > 999)
 
   // Label slots worth offering: the plan's named ones, the known TPR ones, and any already on the task.
   const labelSlots = useMemo(() => {
@@ -103,8 +107,13 @@ export const TaskEditor = ({ flowUrl, task, data, details, onClose, onSaved, rel
     const p: DetailsPatch = {}
     if (!detailsLoaded) return p
     if (notes !== (details?.description ?? '')) p.description = notes
-    const cleanList = list.filter(i => i.title.trim()).map(i => ({ ...i, title: i.title.trim() }))
-    if (JSON.stringify(cleanList) !== JSON.stringify(startList)) p.checklist = cleanList
+    // Hours: replace the hours item's title, add one, or drop it; other items go back unchanged.
+    if (!hoursBad && hoursValue !== startHours.hours) {
+      const others = startList.filter(i => i.id !== startHours.item?.id)
+      p.checklist = hoursValue === undefined
+        ? others
+        : [{ id: startHours.item?.id ?? newChecklistId(), title: fmtHours(hoursValue), isChecked: startHours.item?.isChecked ?? false }, ...others]
+    }
     if (JSON.stringify(links) !== JSON.stringify(startLinks)) p.references = links
     return p
   }
@@ -125,7 +134,7 @@ export const TaskEditor = ({ flowUrl, task, data, details, onClose, onSaved, rel
         fresh = await reloadDetails()
         // The connector may keep items it was not sent: say so rather than pretend.
         const kept = [
-          ...(dp.checklist ? checklistOf(fresh).filter(i => !dp.checklist!.some(x => x.id === i.id)).map(i => `"${i.title}"`) : []),
+          ...(dp.checklist ? checklistOf(fresh).filter(i => !dp.checklist!.some(x => x.id === i.id)).map(i => `the hours item "${i.title}"`) : []),
           ...(dp.references ? linksOf(fresh).filter(l => !dp.references!.some(x => x.resourceLink === l.resourceLink)).map(l => l.alias || l.resourceLink) : []),
         ]
         if (kept.length) {
@@ -206,7 +215,7 @@ export const TaskEditor = ({ flowUrl, task, data, details, onClose, onSaved, rel
 
           {!detailsLoaded ? (
             <div className="text-xs text-slate-400">
-              {details === null ? 'Notes, checklist and links could not be loaded; they will not be changed.' : 'Loading notes, checklist and links…'}
+              {details === null ? 'Notes, hours and links could not be loaded; they will not be changed.' : 'Loading notes, hours and links…'}
             </div>
           ) : (
             <>
@@ -217,32 +226,18 @@ export const TaskEditor = ({ flowUrl, task, data, details, onClose, onSaved, rel
               </div>
 
               <div>
-                <span className={label}>Checklist {list.length > 0 && <span className="normal-case font-semibold">· {list.filter(i => i.isChecked).length}/{list.length}</span>}</span>
-                <div className="space-y-1">
-                  {list.map((item, i) => (
-                    <div key={item.id} className="group/item flex items-center gap-2">
-                      <input type="checkbox" checked={item.isChecked} aria-label="Done"
-                        onChange={e => setList(l => l.map((x, j) => j === i ? { ...x, isChecked: e.target.checked } : x))}
-                        className="w-4 h-4 accent-slate-900" />
-                      <input value={item.title} onChange={e => setList(l => l.map((x, j) => j === i ? { ...x, title: e.target.value } : x))}
-                        className={`flex-1 h-8 px-2 text-sm rounded border border-transparent hover:border-slate-200 focus:border-slate-400 focus:outline-none ${item.isChecked ? 'line-through text-slate-400' : 'text-slate-800'}`} />
-                      <button type="button" aria-label="Remove item" onClick={() => setList(l => l.filter((_, j) => j !== i))}
-                        className="text-slate-300 hover:text-red-500 px-1 opacity-0 group-hover/item:opacity-100 focus:opacity-100">×</button>
-                    </div>
-                  ))}
-                  {list.length < MAX_CHECKLIST && (
-                    <form className="flex items-center gap-2" onSubmit={e => {
-                      e.preventDefault()
-                      if (!newItem.trim()) return
-                      setList(l => [...l, { id: newChecklistId(), title: newItem.trim(), isChecked: false }])
-                      setNewItem('')
-                    }}>
-                      <span className="w-4 h-4 rounded-sm border border-dashed border-slate-300" />
-                      <input value={newItem} onChange={e => setNewItem(e.target.value)} placeholder="Add an item"
-                        className="flex-1 h-8 px-2 text-sm rounded border border-transparent hover:border-slate-200 focus:border-slate-400 focus:outline-none" />
-                    </form>
-                  )}
+                <label className={label} htmlFor="te-hours">Hours</label>
+                <div className="flex items-center gap-2">
+                  <input id="te-hours" type="number" inputMode="decimal" min={0} step={0.5} value={hours}
+                    onChange={e => setHours(e.target.value)} placeholder="0"
+                    className={`w-28 h-9 px-3 text-sm rounded border bg-white focus:outline-none ${hoursBad ? 'border-red-300 focus:border-red-400' : 'border-slate-200 focus:border-slate-400'}`} />
+                  <span className="text-xs text-slate-400">{hoursBad ? 'Enter hours above 0.' : 'hours spent on this task'}</span>
                 </div>
+                {startList.filter(i => i.id !== startHours.item?.id).length > 0 && (
+                  <div className="mt-2 text-[11px] text-slate-400">
+                    Other checklist items (kept as they are): {startList.filter(i => i.id !== startHours.item?.id).map(i => i.title).join(' · ')}
+                  </div>
+                )}
               </div>
 
               <div>
@@ -289,7 +284,7 @@ export const TaskEditor = ({ flowUrl, task, data, details, onClose, onSaved, rel
             {notice ? 'Close' : 'Cancel'}
           </button>
           {!notice && (
-            <button onClick={save} disabled={busy || !dirty}
+            <button onClick={save} disabled={busy || !dirty || hoursBad}
               className="h-8 px-4 rounded bg-slate-900 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50">
               {busy ? 'Saving…' : 'Save'}
             </button>

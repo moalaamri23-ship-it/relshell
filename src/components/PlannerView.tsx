@@ -4,7 +4,7 @@ import { TaskEditor } from './TaskEditor'
 import { StickyNotes, stickyReserve } from './StickyNotes'
 import { loadTaskNotes } from '../taskNotes'
 import {
-  fetchMyTasks, fetchStrRows, fetchTaskDetails, fmtDate, isDone, loadCache, loadDetailsCache, saveCache,
+  fetchMyTasks, fetchStrRows, fetchTaskDetails, fmtDate, fmtHours, hoursOf, isDone, loadCache, loadDetailsCache, saveCache,
   saveDetailsCache, strFromTitle,
   taskLabels, titleWithoutStr, updateTask, RouterError, STR_LIST_URL,
   type PlannerData, type PlannerTask, type StrRef, type StrRow, type TaskDetails, type TaskPatch,
@@ -227,9 +227,11 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
     const shownDone = ticking !== undefined ? ticking >= 100 : done
     const d = details.get(t.id)
     const notes = loadTaskNotes(t.id)
-    const checklist = d?.checklist
-      ? (Array.isArray(d.checklist) ? d.checklist.map(c => c.value ?? {}) : Object.values(d.checklist))
-      : []
+    // Hours sit in the checklist (one numeric item); the rest are ordinary items.
+    const { item: hoursItem, hours } = hoursOf(d)
+    const checklist = (d?.checklist
+      ? (Array.isArray(d.checklist) ? d.checklist.map(c => ({ id: c.id, ...(c.value ?? {}) })) : Object.entries(d.checklist).map(([id, v]) => ({ id, ...v })))
+      : []).filter(c => c.id !== hoursItem?.id)
     return (
       <div key={t.id} className={`group relative rounded-lg border bg-white ${open ? 'border-slate-300 shadow-sm' : 'border-slate-200'} transition`}>
         <StickyNotes taskId={t.id} notes={notes} onChange={() => setNotesRev(v => v + 1)} />
@@ -253,6 +255,9 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
                 <span key={l.slot} className="px-1.5 py-0.5 rounded text-[10px] font-semibold truncate max-w-[180px]"
                   style={{ background: l.colour?.bg, color: l.colour?.fg }} title={l.name}>{l.name}</span>
               ))}
+              {hours !== undefined && (
+                <span className="text-[10px] font-semibold text-slate-500 tabular-nums" title="Hours spent">{fmtHours(hours)} h</span>
+              )}
               {(t.percentComplete ?? 0) > 0 && !shownDone && (
                 <span className="text-[10px] font-semibold text-blue-600">In progress</span>
               )}
@@ -287,11 +292,11 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
                 ))}
               </ul>
             )}
-            {d && !d.description && checklist.length === 0 && <div className="text-slate-400">No notes on this task.</div>}
+            {d && !d.description && checklist.length === 0 && hours === undefined && <div className="text-slate-400">No notes on this task.</div>}
             <div className="flex items-center gap-2 text-slate-400">
               <span className="flex-1">
                 {t.bucketId && bucketName.get(t.bucketId) ? `Bucket: ${bucketName.get(t.bucketId)} · ` : ''}
-                Progress {t.percentComplete ?? 0}%
+                Progress {t.percentComplete ?? 0}%{hours !== undefined ? ` · ${fmtHours(hours)} h` : d ? ' · no hours' : ''}
               </span>
               <button type="button" onClick={() => setEditing(t.id)}
                 className="h-7 px-2.5 rounded border border-slate-200 bg-white text-[11px] font-bold text-slate-700 hover:bg-slate-50">

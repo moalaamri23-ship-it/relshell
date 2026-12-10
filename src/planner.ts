@@ -57,6 +57,19 @@ export const checklistOf = (d?: TaskDetails | null): ChecklistItem[] => {
   return rows.filter(r => r.id)
 }
 
+/**
+ * Hours spent on a task. TPR convention: the checklist holds one item whose
+ * title is the number of hours ("2", "1.5"), left unticked. The first numeric
+ * item is the hours; any other items are ordinary checklist items.
+ */
+export const HOURS_RE = /^\s*(\d+(?:[.,]\d+)?)\s*(?:h|hrs?|hours?)?\s*$/i
+export const hoursOf = (d?: TaskDetails | null): { item?: ChecklistItem; hours?: number } => {
+  const item = checklistOf(d).find(i => HOURS_RE.test(i.title))
+  return item ? { item, hours: parseFloat(item.title.match(HOURS_RE)![1].replace(',', '.')) } : {}
+}
+/** Hours as the checklist title is written: "2", "1.5". */
+export const fmtHours = (h: number) => String(Math.round(h * 100) / 100)
+
 /** Links in a stable shape. */
 export const linksOf = (d?: TaskDetails | null): TaskLink[] => {
   const r = d?.references
