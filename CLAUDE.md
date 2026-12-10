@@ -177,6 +177,14 @@ active plan (Management Platform 2026, TPR team) through router task `planner` (
   `strong`, no tools; task hours go into the prompt) → editable → old/new preview → Apply. Nothing is written
   without Apply. Log offers only the list's open statuses and moves Backlog/Received rows to the working status;
   Close offers the closed ones and warns about open tasks. Hours field adds to the row total.
+- **Close needs a report** (STR, TR, FIR; `report` on WorkKind, not ADN). Close shows "Report needed" and blocks
+  Review until the row has an attachment (`attachments`, router v1.11) or TPR Reporter answers `attached: true`.
+  "Create report" opens the **TPR Reporter** built-in app (`src/tprReporter.ts`, postMessage, origin-checked):
+  shell → `{tpr:'open', kind, key, itemId, row, tasks:[{title, notes, checklist (no hours item), hours, completedDateTime}], engineerNotes}`
+  (queued until the reporter's `{tpr:'ready'}`); reporter → `{tpr:'report', …, fileName, attached, summary}` or
+  `{tpr:'cancel'}`, which also hide it. The reporter attaches the file itself (router `work_attach`), which changes
+  the row's version, so the dialog reloads the row before Close writes (else 409). Its `summary` becomes the last
+  point of an STR Description or fills an empty FIR Close Out.
 - Planner labels: slot names in TPR list `ActivePlan_Labels` (category9 = Swift Technical
   Response, category15 = Deferral & Waiver …), fallback copy in `planner.ts`.
 - The last answer is cached (`localStorage["reliability-hub-planner"]`) and shown while refreshing.

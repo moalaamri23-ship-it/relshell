@@ -1,5 +1,6 @@
-import { useState } from 'react'
-import { fmtHours, isDone, today, RouterError, type PlannerTask, type TaskDetails } from '../planner'
+import { useEffect, useRef, useState } from 'react'
+import { checklistOf, fmtHours, hoursOf, isDone, today, RouterError, type PlannerTask, type TaskDetails } from '../planner'
+import { onReporterReply, openReporter, reporterAvailable } from '../tprReporter'
 import {
   draftSummary, stripStatusLine, titleWithoutRef, updateWorkRow, withStatusLine,
   type WorkKind, type WorkPatch, type WorkRow,
@@ -27,6 +28,11 @@ const logStatus = (kind: WorkKind, current: string) =>
  * its Close Out note on Close; TR has no summary column, so only status and hours
  * change. Nothing is written until the engineer has seen old and new values side by
  * side and clicks Apply.
+ *
+ * Closing an STR, TR or FIR needs its report attached to the row first: "Create
+ * report" opens TPR Reporter with the row and its tasks; once it has attached the
+ * file the row is read again (attaching changes its version, so Close writes with
+ * the fresh etag) and the report's summary pre-fills the Description / Close Out.
  */
 export const WorkLogDialog = ({ flowUrl, kind, mode, row: initialRow, tasks, loadDetails, reloadRow, onClose, onSaved }: Props) => {
   const closing = mode === 'close'
@@ -49,6 +55,12 @@ export const WorkLogDialog = ({ flowUrl, kind, mode, row: initialRow, tasks, loa
   const [busy, setBusy] = useState<'' | 'draft' | 'save'>('')
   const [error, setError] = useState('')
   const [drafted, setDrafted] = useState(false)
+  const needsReport = closing && kind.report
+  const [reportFile, setReportFile] = useState<string | null>(null)
+  const [reportBusy, setReportBusy] = useState(false)
+  const attached = !!row.attachments || !!reportFile
+  const rowRef = useRef(row)
+  rowRef.current = row
 
   const openTasks = tasks.filter(t => !isDone(t))
   const hoursNow = row.hours ?? 0
@@ -91,6 +103,7 @@ export const WorkLogDialog = ({ flowUrl, kind, mode, row: initialRow, tasks, loa
   }
 
   const apply = async () => {
+    if (needsReport && !attached) return
     setBusy('save')
     setError('')
     const fields: WorkPatch = {}
@@ -113,6 +126,55 @@ export const WorkLogDialog = ({ flowUrl, kind, mode, row: initialRow, tasks, loa
       }
     } finally {
       setBusy('')
+    }
+  }
+
+  // TPR Reporter answers after the engineer approves (or cancels) the report.
+  useEffect(() => onReporterReply(async m => {
+    const cur = rowRef.current
+    if (m.kind !== kind.id || m.key !== cur.key) return
+    setReportBusy(false)
+    if (m.tpr === 'cancel') return
+    if (!m.attached) {
+      setError('TPR Reporter made the report but could not attach it to the row. Attach it again from TPR Reporter.')
+      return
+    }
+    setError('')
+    setReportFile(m.fileName || 'report')
+    const fresh = await reloadRow().catch(() => undefined)
+    if (fresh) setRow(fresh)
+    const text = m.summary?.trim()
+    if (text && usesSummary) {
+      // A running summary gains the conclusion as its last point; an empty Close Out takes it whole.
+      if (kind.statusLine) setSummary(cur => (stripStatusLine(cur) ? `${stripStatusLine(cur)}\n\n${text}` : text))
+      else setSummary(cur => (cur.trim() ? cur : text))
+    }
+  }), [kind, usesSummary, reloadRow])
+
+  const createReport = async () => {
+    setReportBusy(true)
+    setError('')
+    try {
+      const chosen = usesSummary ? tasks.filter(t => picked.has(t.id)) : tasks
+      const details = await loadDetails(chosen.map(t => t.id))
+      openReporter({
+        kind: kind.id, key: row.key ?? '', itemId: row.Id, row,
+        tasks: chosen.map(t => {
+          const d = details.get(t.id) ?? null
+          const { item, hours } = hoursOf(d)
+          return {
+            title: t.title,
+            notes: d?.description ?? '',
+            checklist: checklistOf(d).filter(i => i.id !== item?.id).map(i => ({ title: i.title, isChecked: i.isChecked })),
+            hours,
+            completedDateTime: t.completedDateTime ?? null,
+          }
+        }),
+        engineerNotes: notes.trim() || undefined,
+      })
+    } catch (e) {
+      setReportBusy(false)
+      setError((e as Error).message)
     }
   }
 
@@ -141,6 +203,25 @@ export const WorkLogDialog = ({ flowUrl, kind, mode, row: initialRow, tasks, loa
             <div className="px-3 py-2 rounded border border-amber-200 bg-amber-50 text-xs text-amber-800">
               {openTasks.length} Planner task{openTasks.length === 1 ? ' is' : 's are'} still open for this {noun}. Closing the {noun} does not
               change them.
+            </div>
+          )}
+
+          {stage === 'edit' && needsReport && (
+            <div className={`px-3 py-2.5 rounded border flex items-center gap-3 ${attached ? 'border-emerald-200 bg-emerald-50' : 'border-slate-200 bg-slate-50'}`}>
+              <div className="flex-1 min-w-0 text-xs">
+                <div className={`font-bold ${attached ? 'text-emerald-800' : 'text-slate-700'}`}>
+                  {attached ? 'Report attached' : 'Report needed'}
+                </div>
+                <div className={attached ? 'text-emerald-700 truncate' : 'text-slate-500'}>
+                  {attached
+                    ? (reportFile ? reportFile : `The ${noun} row already has an attachment.`)
+                    : `Closing ${/^[AEFHILMNORSX]/.test(noun) ? 'an' : 'a'} ${noun} needs its report attached to the row. TPR Reporter builds it from the tasks${usesSummary ? ' you pick below' : ''} and attaches it.`}
+                </div>
+              </div>
+              <button onClick={createReport} disabled={!!busy || reportBusy || !reporterAvailable()}
+                className={`h-8 px-3 rounded text-xs font-bold shrink-0 disabled:opacity-50 ${attached ? 'border border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-100' : 'bg-slate-900 text-white hover:bg-slate-800'}`}>
+                {reportBusy ? 'In TPR Reporter…' : attached ? 'New report' : 'Create report'}
+              </button>
             </div>
           )}
 
@@ -263,7 +344,7 @@ export const WorkLogDialog = ({ flowUrl, kind, mode, row: initialRow, tasks, loa
             className="h-8 px-3 rounded text-xs font-bold text-slate-600 hover:bg-slate-100">Cancel</button>
           {stage === 'edit' ? (
             <button onClick={() => { setError(''); setStage('preview') }}
-              disabled={!!busy || changes.length === 0 || summaryMissing || hoursBad || hoursOver}
+              disabled={!!busy || changes.length === 0 || summaryMissing || hoursBad || hoursOver || (needsReport && !attached)}
               className="h-8 px-4 rounded bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-xs font-bold text-white">
               Review changes
             </button>

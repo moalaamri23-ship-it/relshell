@@ -10,6 +10,7 @@ import { fetchProfileName, getTeamsIdentity, loadIdentity, nameFromEmail, saveId
 import type { AppConfig } from './types'
 import { storageGet, storageSet } from './safeStorage'
 import { PlannerView } from './components/PlannerView'
+import { connectReporter, handleReporterMessage, REPORTER_ID } from './tprReporter'
 
 type HomeView = 'work' | 'apps'
 const VIEW_KEY = 'reliability-hub-view'
@@ -93,9 +94,20 @@ export default function App() {
     }
   }
 
+  // TPR Reporter: My Work opens it to build a report on Close (src/tprReporter.ts).
+  const appsRef = useRef(apps)
+  appsRef.current = apps
+  useEffect(() => {
+    connectReporter(
+      () => frameRefs.current.get(REPORTER_ID)?.contentWindow,
+      on => setActiveApp(on ? appsRef.current.find(a => a.id === REPORTER_ID) ?? null : null),
+    )
+  }, [])
+
   // An app asks for the shared settings when it loads. Answer built-in origins only.
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
+      if (handleReporterMessage(e)) return
       const data = e.data as { cfg?: string } | null
       if (!data || data.cfg !== 'request') return
       if (!BUILTIN_ORIGINS.has(e.origin)) return

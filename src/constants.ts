@@ -55,6 +55,14 @@ export const DEFAULT_APPS: AppConfig[] = [
     description: 'SAE JA1011 RCM Decision Engine',
     accent: 'amber',
   },
+  {
+    // Builds the STR / TR / FIR report when My Work closes a row (src/tprReporter.ts).
+    id: 'tpr-reporter',
+    name: 'TPR Reporter',
+    url: 'https://tpr-reporter.moalaamri23.workers.dev',
+    description: 'STR, TR & FIR Report Builder',
+    accent: 'slate',
+  },
 ]
 
 /** Built-in apps ship with the shell: their URL is fixed and they cannot be deleted. */
@@ -90,6 +98,7 @@ export const BUILTIN_ICONS: Record<string, string> = {
   'sap-auditor': 'app-icons/sap-auditor.svg',
   'pro-ods-simulator': 'app-icons/pro-ods-simulator.svg',
   'rcm-studio': 'app-icons/rcm-studio.svg',
+  'tpr-reporter': 'app-icons/tpr-reporter.svg',
 }
 
 /** Priority-ordered icon URL candidates for a given app base URL */

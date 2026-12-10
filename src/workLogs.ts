@@ -50,6 +50,8 @@ export interface WorkKind {
   hoursMax?: number
   /** Close also stamps the list's Closed Date (TR, FIR). */
   closedDate: boolean
+  /** Close needs the TPR Reporter report attached to the row first (STR, TR, FIR). */
+  report: boolean
 }
 
 export const SITE = 'https://oxyinc.sharepoint.com/sites/TotalProcessReliability'
@@ -64,7 +66,7 @@ export const WORK_KINDS: WorkKind[] = [
     closeStatuses: ['Completed'],
     closedStatuses: ['Completed', 'Cancelled'],
     startStatuses: ['Waiting TPR Action'], working: 'In-Progress',
-    closedDate: false,
+    closedDate: false, report: true,
   },
   {
     id: 'ADN', section: 'Administrative Matters', listName: 'Administrative Matter Tracker',
@@ -75,7 +77,7 @@ export const WORK_KINDS: WorkKind[] = [
     closeStatuses: ['Completed'],
     closedStatuses: ['Completed'],
     startStatuses: ['Backlog', 'Waiting TPR Action'], working: 'In-Progress',
-    hoursMax: 30, closedDate: false,
+    hoursMax: 30, closedDate: false, report: false,
   },
   {
     id: 'TR', section: 'Technical Requests', listName: 'Technical Request Tracking',
@@ -87,7 +89,7 @@ export const WORK_KINDS: WorkKind[] = [
     closeStatuses: ['Closed w/ Recommendation', 'Closed - Issued Solved', 'Closed - Evaluation Only'],
     closedStatuses: ['Closed w/ Recommendation', 'Closed - Issued Solved', 'Closed - Evaluation Only', 'Cancelled'],
     startStatuses: ['Request Received', 'Screened'], working: 'Gathering Information & Analysis',
-    closedDate: true,
+    closedDate: true, report: true,
   },
   {
     id: 'FIR', section: 'Field Inspection Reports', listName: 'Field Inspection Reports Troubleshooting',
@@ -98,7 +100,7 @@ export const WORK_KINDS: WorkKind[] = [
     closeStatuses: ['Complete - Issue Resolved.', 'Complete - Need TR (RCA).'],
     closedStatuses: ['Complete - Issue Resolved.', 'Complete - Need TR (RCA).', 'Cancelled'],
     startStatuses: ['Backlog'], working: 'In-Progress',
-    hoursMax: 10, closedDate: true,
+    hoursMax: 10, closedDate: true, report: true,
   },
 ]
 
@@ -182,6 +184,8 @@ export interface WorkRow {
   startDate?: string | null
   deadline?: string | null
   modified?: string
+  /** The row has at least one attachment (router v1.11). */
+  attachments?: boolean
 }
 
 export interface WorkPatch {
