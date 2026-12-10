@@ -39,7 +39,35 @@ export interface PlannerData {
 export interface TaskDetails {
   description?: string
   checklist?: Record<string, { title?: string; isChecked?: boolean }> | { id?: string; value?: { title?: string; isChecked?: boolean } }[]
+  references?: Record<string, { alias?: string; type?: string }> | { resourceLink?: string; value?: { alias?: string; type?: string } }[]
 }
+
+/** One checklist item as the editor and `task_details_update` use it. */
+export interface ChecklistItem { id: string; title: string; isChecked: boolean }
+/** One link (Planner "attachment" of type link). */
+export interface TaskLink { resourceLink: string; alias: string; type: string }
+
+/** Checklist in a stable shape, whatever form the connector returned. */
+export const checklistOf = (d?: TaskDetails | null): ChecklistItem[] => {
+  const c = d?.checklist
+  if (!c) return []
+  const rows = Array.isArray(c)
+    ? c.map(x => ({ id: String(x.id ?? ''), title: x.value?.title ?? '', isChecked: !!x.value?.isChecked }))
+    : Object.entries(c).map(([id, v]) => ({ id, title: v?.title ?? '', isChecked: !!v?.isChecked }))
+  return rows.filter(r => r.id)
+}
+
+/** Links in a stable shape. */
+export const linksOf = (d?: TaskDetails | null): TaskLink[] => {
+  const r = d?.references
+  if (!r) return []
+  const rows = Array.isArray(r)
+    ? r.map(x => ({ resourceLink: x.resourceLink ?? '', alias: x.value?.alias ?? '', type: x.value?.type ?? 'Other' }))
+    : Object.entries(r).map(([k, v]) => ({ resourceLink: safeDecode(k), alias: v?.alias ?? '', type: v?.type ?? 'Other' }))
+  return rows.filter(x => x.resourceLink)
+}
+
+const safeDecode = (s: string) => { try { return decodeURIComponent(s) } catch { return s } }
 
 export interface StrRow {
   Id: number
@@ -129,7 +157,7 @@ export const LABEL_COLOURS: Record<string, { bg: string; fg: string }> = {
 }
 
 /** Names from the TPR ActivePlan_Labels list; the plan's own names win when the router sends them. */
-const KNOWN_LABELS: Record<string, string> = {
+export const KNOWN_LABELS: Record<string, string> = {
   category1: 'Administrative',
   category5: 'Ai-Related',
   category9: 'Swift Technical Response',
@@ -229,6 +257,29 @@ export interface StrPatch {
   StatusDate?: string
   EngineeringHours?: number
 }
+
+/** Fields `task_update` writes; anything left out stays as it is in Planner. null clears a date. */
+export interface TaskPatch {
+  title?: string
+  bucketId?: string
+  percentComplete?: number
+  startDateTime?: string | null
+  dueDateTime?: string | null
+  /** Only the label slots that change: { category9: true, category15: false }. */
+  categories?: Record<string, boolean>
+}
+
+export const updateTask = (flowUrl: string, id: string, fields: TaskPatch) =>
+  call<Partial<PlannerTask>>(flowUrl, { task: 'planner', op: 'task_update', id, fields })
+
+/** Notes, checklist and links; a part left out stays as it is. */
+export interface DetailsPatch { description?: string; checklist?: ChecklistItem[]; references?: TaskLink[] }
+
+export const updateTaskDetails = (flowUrl: string, id: string, patch: DetailsPatch) =>
+  call<TaskDetails>(flowUrl, { task: 'planner', op: 'task_details_update', id, ...patch })
+
+/** A new checklist item id: Planner wants a short unique string. */
+export const newChecklistId = () => String(Math.floor(10000 + Math.random() * 89999))
 
 export const updateStr = (flowUrl: string, row: StrRow, fields: StrPatch) =>
   call<{ ok: boolean }>(flowUrl, { task: 'planner', op: 'str_update', itemId: row.Id, etag: row['odata.etag'], fields })

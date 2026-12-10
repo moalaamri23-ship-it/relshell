@@ -150,6 +150,8 @@ active plan (Management Platform 2026, TPR team) through router task `planner` (
 | `task_details` | Planner description + checklist (loaded when a task is expanded) |
 | `str_get` | rows of the **Swift Technical Response** list by `InternalSequenceNumber` (max 50 per call) |
 | `str_update` | writes only `Description`, `Status`, `StatusDate`, `Engineering_x0020_Hours`; `IF-MATCH` etag, 409 when changed |
+| `task_update` | (v1.9) `fields`: title, bucketId, percentComplete, start/due (null clears), categories. Reads the task first and writes every field back, so untouched ones stay; no ETag in the Planner connector |
+| `task_details_update` | (v1.9) description, checklist `[{id,title,isChecked}]`, references `[{resourceLink,alias,type}]`; a part left out stays |
 
 - **Planner is the daily to-do list; the STR list is the log.** Many tasks per STR. Finishing a task never
   closes its STR. Tasks whose title carries `STR_YYYY_NNNN` (any `_`/`-`/space spelling) are grouped under
@@ -164,6 +166,13 @@ active plan (Management Platform 2026, TPR team) through router task `planner` (
   (TPR site). Planner labels: slot names in TPR list `ActivePlan_Labels` (category9 = Swift Technical
   Response, category15 = Deferral & Waiver …), fallback copy in `planner.ts`.
 - The last answer is cached (`localStorage["reliability-hub-planner"]`) and shown while refreshing.
+- **Completing tasks** (any task): the round checkbox ticks at once with an Undo for 5 s (`UNDO_MS`), then
+  `task_update` sets percentComplete 100 (unticking a done task sets 0). Nothing touches the STR list.
+- **Task history**: completed tasks leave the main list. Each STR group and bucket ends with a collapsed
+  "Task history (n)" fold (newest first). Closed STRs and buckets with nothing open hide unless searching.
+- **Edit task** (`TaskEditor.tsx`, any task, manual, no AI): title, bucket, progress, dates, labels, notes,
+  checklist, links. Save sends only changed fields. Priority, assignees and repeat stay in Planner (the
+  connector cannot write them). If Planner keeps a removed checklist item or link, the panel says so.
 - **Sticky notes** (`StickyNotes.tsx`, `src/taskNotes.ts`): the engineer's own quick notes per task, on this device only
   (`localStorage["reliability-hub-task-notes"]`, keyed by Planner task id; never written to Planner or the STR list).
   They are absolutely positioned on the card's top-right edge so the card never grows; the card reserves

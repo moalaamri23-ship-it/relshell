@@ -1,20 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { StrDialog } from './StrDialog'
+import { TaskEditor } from './TaskEditor'
 import { StickyNotes, stickyReserve } from './StickyNotes'
 import { loadTaskNotes } from '../taskNotes'
 import {
   fetchMyTasks, fetchStrRows, fetchTaskDetails, fmtDate, isDone, loadCache, loadDetailsCache, saveCache,
   saveDetailsCache, strFromTitle,
-  taskLabels, titleWithoutStr, RouterError, STR_LIST_URL,
-  type PlannerData, type PlannerTask, type StrRef, type StrRow, type TaskDetails,
+  taskLabels, titleWithoutStr, updateTask, RouterError, STR_LIST_URL,
+  type PlannerData, type PlannerTask, type StrRef, type StrRow, type TaskDetails, type TaskPatch,
 } from '../planner'
 
 interface Props {
   flowUrl: string
   onOpenSettings: () => void
 }
-
-type Show = 'open' | 'all'
 
 interface StrGroup { ref: StrRef; row?: StrRow; tasks: PlannerTask[] }
 
@@ -28,6 +27,11 @@ const STATUS_STYLE: Record<string, string> = {
 
 const byDue = (a: PlannerTask, b: PlannerTask) =>
   (a.dueDateTime ?? '9999').localeCompare(b.dueDateTime ?? '9999') || a.title.localeCompare(b.title)
+const byCompleted = (a: PlannerTask, b: PlannerTask) =>
+  (b.completedDateTime ?? '').localeCompare(a.completedDateTime ?? '') || a.title.localeCompare(b.title)
+
+/** How long the Undo stays before a tick is written to Planner. */
+const UNDO_MS = 5000
 
 export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
   const cached = useMemo(loadCache, [])
@@ -35,7 +39,6 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
   const [strs, setStrs] = useState<Map<string, StrRow>>(cached?.strs ?? new Map())
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-  const [show, setShow] = useState<Show>('open')
   const [query, setQuery] = useState('')
   const [details, setDetails] = useState<Map<string, TaskDetails | null>>(loadDetailsCache)
   // Details fetched fresh this session; cached ones show at once and refresh quietly once.
@@ -44,6 +47,12 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
   const [, setNotesRev] = useState(0)
   const [expanded, setExpanded] = useState<string | null>(null)
   const [dialog, setDialog] = useState<{ group: StrGroup; mode: 'log' | 'close' } | null>(null)
+  const [editing, setEditing] = useState<string | null>(null)
+  // Ticks waiting out their Undo: task id → the progress to write.
+  const [pending, setPending] = useState<Map<string, number>>(new Map())
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  // Groups whose Task history is open.
+  const [historyOpen, setHistoryOpen] = useState<Set<string>>(new Set())
 
   const hasUrl = /^https:\/\//i.test(flowUrl.trim())
 
@@ -112,13 +121,60 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
     loadDetails([id])
   }
 
+  /** Apply a write Planner accepted to the local copy (and its cache). */
+  const patchTask = (id: string, patch: TaskPatch & { completedDateTime?: string | null }) => {
+    setData(cur => {
+      if (!cur) return cur
+      const tasks = cur.tasks.map(t => {
+        if (t.id !== id) return t
+        const { categories, ...rest } = patch
+        const next: PlannerTask = { ...t, ...rest }
+        if (categories) next.appliedCategories = { ...(t.appliedCategories ?? {}), ...categories }
+        if (patch.percentComplete !== undefined && patch.completedDateTime === undefined) {
+          next.completedDateTime = patch.percentComplete >= 100 ? (t.completedDateTime ?? new Date().toISOString()) : null
+        }
+        return next
+      })
+      const next = { ...cur, tasks }
+      saveCache(next, strs)
+      return next
+    })
+  }
+
+  /** Tick or untick: shown at once, written after the Undo window. */
+  const toggleDone = (t: PlannerTask) => {
+    const target = isDone(t) ? 0 : 100
+    setPending(m => new Map(m).set(t.id, target))
+    timers.current.set(t.id, setTimeout(async () => {
+      timers.current.delete(t.id)
+      try {
+        await updateTask(flowUrl, t.id, { percentComplete: target })
+        patchTask(t.id, { percentComplete: target, completedDateTime: target >= 100 ? new Date().toISOString() : null })
+      } catch (e) {
+        setError(`"${t.title}" was not ${target >= 100 ? 'completed' : 'reopened'}: ${e instanceof RouterError ? e.message : 'Planner did not answer.'}`)
+      } finally {
+        setPending(m => { const n = new Map(m); n.delete(t.id); return n })
+      }
+    }, UNDO_MS))
+  }
+
+  const undo = (id: string) => {
+    clearTimeout(timers.current.get(id))
+    timers.current.delete(id)
+    setPending(m => { const n = new Map(m); n.delete(id); return n })
+  }
+
+  // My Work stays mounted while the shell is open; a tick still inside its Undo
+  // window when the shell itself closes is dropped, as if undone.
+  useEffect(() => () => { timers.current.forEach(clearTimeout) }, [])
+
   const bucketName = useMemo(() => new Map((data?.buckets ?? []).map(b => [b.id, b.name])), [data])
 
   // STR groups first (tasks whose title carries an STR id), then the rest by bucket.
+  // Every task is placed; each group then splits into open tasks and its Task history.
   const { groups, others } = useMemo(() => {
     const q = query.trim().toLowerCase()
     const visible = (data?.tasks ?? [])
-      .filter(t => show === 'all' || !isDone(t))
       .filter(t => !q || t.title.toLowerCase().includes(q))
     const g = new Map<string, StrGroup>()
     const rest = new Map<string, PlannerTask[]>()
@@ -141,7 +197,12 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
       groups: [...g.values()].sort((a, b) => b.ref.key.localeCompare(a.ref.key, undefined, { numeric: true })),
       others: [...rest.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([name, ts]) => ({ name, tasks: ts.sort(byDue) })),
     }
-  }, [data, strs, show, query, bucketName])
+  }, [data, strs, query, bucketName])
+
+  /** Open in the main list: not done, or ticked but still inside its Undo window. */
+  const inMain = (t: PlannerTask) => !isDone(t) || pending.get(t.id) === 100
+  const history = (ts: PlannerTask[]) => ts.filter(t => !inMain(t)).sort(byCompleted)
+  const searching = query.trim() !== ''
 
   const openCount = (data?.tasks ?? []).filter(t => !isDone(t)).length
 
@@ -162,6 +223,8 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
     const done = isDone(t)
     const overdue = !done && t.dueDateTime && new Date(t.dueDateTime) < new Date(new Date().toDateString())
     const open = expanded === t.id
+    const ticking = pending.get(t.id)
+    const shownDone = ticking !== undefined ? ticking >= 100 : done
     const d = details.get(t.id)
     const notes = loadTaskNotes(t.id)
     const checklist = d?.checklist
@@ -170,14 +233,19 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
     return (
       <div key={t.id} className={`group relative rounded-lg border bg-white ${open ? 'border-slate-300 shadow-sm' : 'border-slate-200'} transition`}>
         <StickyNotes taskId={t.id} notes={notes} onChange={() => setNotesRev(v => v + 1)} />
-        <button onClick={() => toggleTask(t.id)} className="w-full text-left px-4 py-3 flex items-start gap-3"
+        <div role="button" tabIndex={0} onClick={() => toggleTask(t.id)}
+          onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleTask(t.id) } }}
+          className="w-full text-left px-4 py-3 flex items-start gap-3 cursor-pointer focus:outline-none"
           style={notes.length ? { paddingRight: 16 + stickyReserve(notes.length) } : undefined}>
-          <span className={`mt-0.5 w-4 h-4 rounded-full border-2 shrink-0 flex items-center justify-center
-            ${done ? 'bg-emerald-500 border-emerald-500' : (t.percentComplete ?? 0) > 0 ? 'border-blue-400' : 'border-slate-300'}`}>
-            {done && <svg className="w-2.5 h-2.5 text-white" viewBox="0 0 12 12" fill="none"><path d="M2.5 6.5l2.5 2.5 4.5-5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>}
-          </span>
+          <button type="button" disabled={ticking !== undefined}
+            onClick={e => { e.stopPropagation(); toggleDone(t) }}
+            aria-label={done ? 'Reopen task' : 'Complete task'} title={done ? 'Reopen task' : 'Complete task'}
+            className={`group/check mt-0.5 w-4 h-4 rounded-full border-2 shrink-0 flex items-center justify-center transition-colors
+            ${shownDone ? 'bg-emerald-500 border-emerald-500' : (t.percentComplete ?? 0) > 0 ? 'border-blue-400 hover:border-emerald-500' : 'border-slate-300 hover:border-emerald-500'}`}>
+            <svg className={`w-2.5 h-2.5 ${shownDone ? 'text-white' : 'text-emerald-500 opacity-0 group-hover/check:opacity-100'}`} viewBox="0 0 12 12" fill="none"><path d="M2.5 6.5l2.5 2.5 4.5-5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+          </button>
           <div className="min-w-0 flex-1">
-            <div className={`text-sm ${done ? 'line-through text-slate-400' : 'text-slate-800'}`}>
+            <div className={`text-sm ${shownDone ? 'line-through text-slate-400' : 'text-slate-800'}`}>
               {inGroup ? titleWithoutStr(t.title) : t.title}
             </div>
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
@@ -185,17 +253,26 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
                 <span key={l.slot} className="px-1.5 py-0.5 rounded text-[10px] font-semibold truncate max-w-[180px]"
                   style={{ background: l.colour?.bg, color: l.colour?.fg }} title={l.name}>{l.name}</span>
               ))}
-              {(t.percentComplete ?? 0) > 0 && !done && (
+              {(t.percentComplete ?? 0) > 0 && !shownDone && (
                 <span className="text-[10px] font-semibold text-blue-600">In progress</span>
+              )}
+              {ticking !== undefined && (
+                <span className="text-[10px] font-semibold text-slate-500">
+                  {ticking >= 100 ? 'Completed' : 'Reopened'} ·{' '}
+                  <button type="button" onClick={e => { e.stopPropagation(); undo(t.id) }}
+                    className="font-bold text-slate-800 underline underline-offset-2 hover:text-slate-950">Undo</button>
+                </span>
               )}
             </div>
           </div>
-          {t.dueDateTime && (
+          {done && t.completedDateTime && ticking === undefined ? (
+            <span className="text-xs tabular-nums shrink-0 text-slate-400">Done {fmtDate(t.completedDateTime)}</span>
+          ) : t.dueDateTime && (
             <span className={`text-xs tabular-nums shrink-0 ${overdue ? 'text-red-600 font-semibold' : 'text-slate-400'}`}>
               {fmtDate(t.dueDateTime)}
             </span>
           )}
-        </button>
+        </div>
         {open && (
           <div className="px-4 pb-3 pl-11 text-xs text-slate-600 space-y-2 border-t border-slate-100 pt-3">
             {!details.has(t.id) && <div className="text-slate-400">Loading task notes…</div>}
@@ -211,15 +288,42 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
               </ul>
             )}
             {d && !d.description && checklist.length === 0 && <div className="text-slate-400">No notes on this task.</div>}
-            <div className="text-slate-400">
-              {t.bucketId && bucketName.get(t.bucketId) ? `Bucket: ${bucketName.get(t.bucketId)} · ` : ''}
-              Progress {t.percentComplete ?? 0}%
+            <div className="flex items-center gap-2 text-slate-400">
+              <span className="flex-1">
+                {t.bucketId && bucketName.get(t.bucketId) ? `Bucket: ${bucketName.get(t.bucketId)} · ` : ''}
+                Progress {t.percentComplete ?? 0}%
+              </span>
+              <button type="button" onClick={() => setEditing(t.id)}
+                className="h-7 px-2.5 rounded border border-slate-200 bg-white text-[11px] font-bold text-slate-700 hover:bg-slate-50">
+                Edit task
+              </button>
             </div>
           </div>
         )}
       </div>
     )
   }
+
+  /** The quiet "Task history (n)" fold at the foot of a group. */
+  const renderHistory = (key: string, done: PlannerTask[], inGroup: boolean) => {
+    if (!done.length) return null
+    const isOpen = historyOpen.has(key) || searching
+    return (
+      <div className="pt-1">
+        <button type="button"
+          onClick={() => setHistoryOpen(cur => { const n = new Set(cur); if (n.has(key)) n.delete(key); else n.add(key); return n })}
+          className="flex items-center gap-1.5 px-1 py-1 text-[11px] font-semibold text-slate-400 hover:text-slate-600">
+          <svg className={`w-3 h-3 transition-transform ${isOpen ? 'rotate-90' : ''}`} viewBox="0 0 12 12" fill="none">
+            <path d="M4.5 2.5L8 6l-3.5 3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          Task history ({done.length})
+        </button>
+        {isOpen && <div className="mt-1 space-y-2 opacity-80">{done.map(t => renderTask(t, inGroup))}</div>}
+      </div>
+    )
+  }
+
+  const editTask = editing ? data?.tasks.find(t => t.id === editing) : undefined
 
   return (
     <div className="w-full max-w-4xl mx-auto px-6 pb-12">
@@ -237,14 +341,6 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
         <div className="flex-1" />
         <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Filter tasks"
           className="h-8 w-44 px-3 text-sm rounded border border-slate-200 bg-white focus:outline-none focus:border-slate-400" />
-        <div className="flex h-8 rounded border border-slate-200 bg-white overflow-hidden text-xs font-semibold">
-          {(['open', 'all'] as Show[]).map(s => (
-            <button key={s} onClick={() => setShow(s)}
-              className={`px-3 ${show === s ? 'bg-slate-900 text-white' : 'text-slate-500 hover:bg-slate-50'}`}>
-              {s === 'open' ? 'Open' : 'All'}
-            </button>
-          ))}
-        </div>
         <button onClick={refresh} disabled={loading}
           className="h-8 px-3 flex items-center gap-1.5 rounded border border-slate-200 bg-white text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-60">
           <svg className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -267,7 +363,12 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
               const row = g.row
               const status = row?.Status ?? ''
               const closed = status === 'Completed' || status === 'Cancelled'
-              const shown = g.tasks.filter(t => show === 'all' || !isDone(t))
+              const q = query.trim().toLowerCase()
+              const mine = q ? g.tasks.filter(t => t.title.toLowerCase().includes(q)) : g.tasks
+              const shown = mine.filter(inMain)
+              const done = history(mine)
+              // A closed STR with nothing open drops out of view (search still finds it).
+              if (!shown.length && closed && !searching) return null
               return (
                 <div key={g.ref.key} className="rounded-xl border border-slate-200 bg-slate-50/60">
                   <div className="px-4 py-3 flex flex-wrap items-start gap-3">
@@ -317,6 +418,7 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
                     {shown.length === 0 && (
                       <div className="px-2 text-xs text-slate-400">All tasks of this STR are complete.</div>
                     )}
+                    {renderHistory(`str:${g.ref.key}`, done, true)}
                   </div>
                 </div>
               )
@@ -326,17 +428,42 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
       )}
 
       {/* Everything else, by bucket */}
-      {others.map(b => (
-        <section key={b.name} className="mb-6">
-          <h2 className="text-xs font-bold uppercase tracking-wide text-slate-400 mb-3">{b.name}</h2>
-          <div className="space-y-2">{b.tasks.map(t => renderTask(t, false))}</div>
-        </section>
-      ))}
+      {others.map(b => {
+        const shown = b.tasks.filter(inMain)
+        const done = history(b.tasks)
+        // A bucket with nothing open shows only while searching.
+        if (!shown.length && !searching) return null
+        return (
+          <section key={b.name} className="mb-6">
+            <h2 className="text-xs font-bold uppercase tracking-wide text-slate-400 mb-3">{b.name}</h2>
+            <div className="space-y-2">
+              {shown.map(t => renderTask(t, false))}
+              {renderHistory(`bucket:${b.name}`, done, false)}
+            </div>
+          </section>
+        )
+      })}
 
-      {data && groups.length === 0 && others.length === 0 && (
+      {data && (searching ? groups.length === 0 && others.length === 0 : !data.tasks.some(inMain)) && (
         <div className="text-center text-sm text-slate-400 mt-16">
-          {query ? 'No task matches the filter.' : show === 'open' ? 'No open tasks. Nice.' : 'No tasks in this plan.'}
+          {searching ? 'No task matches the filter.' : 'No open tasks. Nice.'}
         </div>
+      )}
+
+      {editTask && data && (
+        <TaskEditor
+          key={editTask.id}
+          flowUrl={flowUrl}
+          task={editTask}
+          data={data}
+          details={details.get(editTask.id)}
+          onClose={() => setEditing(null)}
+          reloadDetails={async () => {
+            fresh.current.delete(editTask.id)
+            return (await loadDetails([editTask.id])).get(editTask.id) ?? null
+          }}
+          onSaved={(patch) => { if (Object.keys(patch).length) patchTask(editTask.id, patch) }}
+        />
       )}
 
       {dialog?.group.row && (
