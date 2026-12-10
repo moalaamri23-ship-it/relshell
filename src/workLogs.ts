@@ -52,6 +52,12 @@ export interface WorkKind {
   closedDate: boolean
   /** Close needs the TPR Reporter report attached to the row first (STR, TR, FIR). */
   report: boolean
+  /**
+   * Column internal names a new row is filled through (v1.13 `work_create`); they
+   * mirror WORK_KINDS in the router. `key` is never written: the list's own workflow
+   * fills it up to a minute after the row is added.
+   */
+  cols: { key: string; subject: string; status: string; hours: string; summary?: string }
 }
 
 export const SITE = 'https://oxyinc.sharepoint.com/sites/TotalProcessReliability'
@@ -67,6 +73,7 @@ export const WORK_KINDS: WorkKind[] = [
     closedStatuses: ['Completed', 'Cancelled'],
     startStatuses: ['Waiting TPR Action'], working: 'In-Progress',
     closedDate: false, report: true,
+    cols: { key: 'InternalSequenceNumber', subject: 'Title', status: 'Status', hours: 'Engineering_x0020_Hours', summary: 'Description' },
   },
   {
     id: 'ADN', section: 'Administrative Matters', listName: 'Administrative Matter Tracker',
@@ -78,6 +85,7 @@ export const WORK_KINDS: WorkKind[] = [
     closedStatuses: ['Completed'],
     startStatuses: ['Backlog', 'Waiting TPR Action'], working: 'In-Progress',
     hoursMax: 30, closedDate: false, report: false,
+    cols: { key: 'InternalSequenceNumber', subject: 'Title', status: 'Status', hours: 'Engineering_x0020_Hours', summary: 'Description' },
   },
   {
     id: 'TR', section: 'Technical Requests', listName: 'Technical Request Tracking',
@@ -90,6 +98,7 @@ export const WORK_KINDS: WorkKind[] = [
     closedStatuses: ['Closed w/ Recommendation', 'Closed - Issued Solved', 'Closed - Evaluation Only', 'Cancelled'],
     startStatuses: ['Request Received', 'Screened'], working: 'Gathering Information & Analysis',
     closedDate: true, report: true,
+    cols: { key: 'Title', subject: 'field_9', status: 'Status', hours: 'field_22' },
   },
   {
     id: 'FIR', section: 'Field Inspection Reports', listName: 'Field Inspection Reports Troubleshooting',
@@ -101,6 +110,7 @@ export const WORK_KINDS: WorkKind[] = [
     closedStatuses: ['Complete - Issue Resolved.', 'Complete - Need TR (RCA).', 'Cancelled'],
     startStatuses: ['Backlog'], working: 'In-Progress',
     hoursMax: 10, closedDate: true, report: true,
+    cols: { key: 'Title', subject: 'field_9', status: 'FIRStatus', hours: 'Engineering_x0020_Hours', summary: 'field_14' },
   },
 ]
 
@@ -153,10 +163,13 @@ export const refFromTitle = (title: string): WorkRef | null => {
   return hit ? toRef(hit.kind, hit.m) : null
 }
 
-const refFromRow = (kind: WorkKind, row: WorkRow): WorkRef | null => {
-  const m = row.key ? kind.re.exec(row.key) : null
+/** The ref of a row's id column value, once the list's workflow has filled it. */
+export const refFromKey = (kind: WorkKind, key?: string | null): WorkRef | null => {
+  const m = key ? kind.re.exec(key) : null
   return m ? toRef(kind, m) : null
 }
+
+const refFromRow = (kind: WorkKind, row: WorkRow): WorkRef | null => refFromKey(kind, row.key)
 
 /** The task title without its log id: "STR_2026_0272 - Confirm …" → "Confirm …". */
 export const titleWithoutRef = (title: string) => {
@@ -339,4 +352,218 @@ export const draftSummary = async (
   })
   const clean = String(text).replace(/^```[a-z]*\n?|```\s*$/gi, '').trim()
   return kind.statusLine ? stripStatusLine(clean) : clean
+}
+
+// ── New rows (router v1.13) ───────────────────────────────────────────────────
+//
+// "Log to STR / FIR / ADN" on a Planner task that has no id yet: the row is created
+// from the task (work_create), and the list's own workflow fills its id up to a
+// minute later. The shell polls the row by Id (work_get `ids`) and then renames
+// the task to "<id> - <title>" (pendingLinks.ts). The same schema + create serve
+// "+ New" next.
+
+/** Planner bucket → the log a task in it is created in. TR is never created this way. */
+export const kindForBucket = (bucket?: string | null): WorkKind | null => {
+  const b = (bucket ?? '').toLowerCase()
+  if (/swift\s+technical\s+response/.test(b)) return KIND.STR
+  if (/field\s+inspection\s+report/.test(b)) return KIND.FIR
+  if (/\badministrat/.test(b)) return KIND.ADN
+  return null
+}
+
+/** One writable column of a list, as router `work_schema` returns it. */
+export interface WorkField {
+  name: string
+  title: string
+  type: string
+  required: boolean
+  choices: string[]
+  default?: string | null
+  description?: string | null
+  maxLength?: number | null
+}
+
+export interface WorkSchema { kind: WorkKindId; key: string; person: string; fields: WorkField[] }
+
+export const NEEDS_V113 = 'Import AI Router v1.13 (Settings → Router Set-up) to create work items from My Work.'
+
+const v113 = (e: unknown) => (isOldRouter(e) ? new RouterError(NEEDS_V113, 400, 'old_router') : e)
+
+const schemas = new Map<WorkKindId, WorkSchema>()
+
+/** The list's columns; kept for the session (they rarely change). */
+export const fetchWorkSchema = async (flowUrl: string, kind: WorkKind): Promise<WorkSchema> => {
+  const hit = schemas.get(kind.id)
+  if (hit) return hit
+  try {
+    const s = await routerCall<WorkSchema>(flowUrl, { task: 'planner', op: 'work_schema', kind: kind.id })
+    const fields = (Array.isArray(s.fields) ? s.fields : []).map(f => ({
+      ...f,
+      // nometadata gives an array; verbose would give {results}.
+      choices: Array.isArray(f.choices) ? f.choices
+        : Array.isArray((f.choices as unknown as { results?: string[] })?.results) ? (f.choices as unknown as { results: string[] }).results : [],
+    }))
+    const out = { ...s, fields }
+    schemas.set(kind.id, out)
+    return out
+  } catch (e) { throw v113(e) }
+}
+
+export interface NewField { name: string; value: unknown }
+
+export const createWorkRow = async (flowUrl: string, kind: WorkKind, fields: NewField[]) => {
+  try {
+    return await routerCall<{ ok: boolean; Id: number; etag?: string }>(flowUrl, { task: 'planner', op: 'work_create', kind: kind.id, fields })
+  } catch (e) { throw v113(e) }
+}
+
+/** Rows by SharePoint Id: a new row before its id column is filled. */
+export const fetchRowsByIds = async (flowUrl: string, kind: WorkKind, ids: number[]): Promise<WorkRow[]> => {
+  try {
+    return (await routerCall<{ items?: WorkRow[] }>(flowUrl, { task: 'planner', op: 'work_get', kind: kind.id, keys: [], ids })).items ?? []
+  } catch (e) { throw v113(e) }
+}
+
+/** Field types the create form handles; any other (lookup, link) is left to SharePoint. */
+export const TEXT_TYPES = ['Text', 'Note']
+export const USER_TYPES = ['User', 'UserMulti']
+export const FORM_TYPES = [...TEXT_TYPES, ...USER_TYPES, 'Choice', 'MultiChoice', 'DateTime', 'Number', 'Currency', 'Boolean']
+
+/**
+ * Columns excluded from the create form and AI prompt: supervisor evaluation
+ * columns (BT/JT traits & levels), internal Teams metadata, legacy text/choice
+ * name columns, and close-only fields.
+ */
+const HIDDEN_COLS_RE = /^(?:_x0042_T|_x004a_T|BT\d|JT\d|Trait\d|T\dLevel|EvaluationComment|teamsConversationMetadata)/i
+const LEGACY_COLS: Partial<Record<WorkKindId, string[]>> = {
+  FIR: ['field_5', 'field_7', 'field_8', 'field_14'],
+  TR: ['field_5', 'field_7', 'field_8', 'Link_x0020_to_x0020_Planner'],
+}
+
+export const isCreateFieldVisible = (kind: WorkKind, schema: WorkSchema, f: WorkField) =>
+  f.name !== kind.cols.key &&
+  f.name !== schema.person &&
+  !HIDDEN_COLS_RE.test(f.name) &&
+  !(LEGACY_COLS[kind.id] ?? []).includes(f.name)
+
+/** SharePoint directory search & site-user resolution (router v1.14). */
+export interface DirectoryUser {
+  key: string
+  title: string
+  email: string
+  jobTitle?: string
+  department?: string
+}
+
+export interface SiteUser {
+  id: number
+  title: string
+  email: string
+  login?: string
+}
+
+export interface MailTip {
+  email: string
+  autoReply: string
+}
+
+export const NEEDS_V114 = 'Import AI Router v1.14 (Settings → Router Set-up) for the people picker and supervisor check.'
+const v114 = (e: unknown) => (isOldRouter(e) ? new RouterError(NEEDS_V114, 400, 'old_router') : e)
+
+export const searchDirectoryUsers = async (flowUrl: string, query: string): Promise<DirectoryUser[]> => {
+  try {
+    const r = await routerCall<{ users?: DirectoryUser[] }>(flowUrl, { task: 'planner', op: 'user_search', query })
+    return Array.isArray(r.users) ? r.users : []
+  } catch (e) { throw v114(e) }
+}
+
+export const ensureSiteUser = async (flowUrl: string, login: string): Promise<SiteUser> => {
+  try {
+    return await routerCall<SiteUser>(flowUrl, { task: 'planner', op: 'user_ensure', login })
+  } catch (e) { throw v114(e) }
+}
+
+export const fetchMailTips = async (flowUrl: string, emails: string[]): Promise<MailTip[]> => {
+  try {
+    const r = await routerCall<{ tips?: MailTip[] }>(flowUrl, { task: 'planner', op: 'mail_tips', emails })
+    return Array.isArray(r.tips) ? r.tips : []
+  } catch (e) { throw v114(e) }
+}
+
+/**
+ * TPR back-to-back supervisor rotation: check the primary supervisor's Exchange
+ * automatic reply; no auto-reply means he is in seat, active auto-reply means his
+ * back-to-back is in seat.
+ */
+export const TPR_SUPERVISORS = {
+  primary: { email: 'Ibrahim_AlNaabi@oxy.com', name: 'Al Naabi, Ibrahim I' },
+  b2b: { email: 'Ahmed_AlBusaidi2@oxy.com', name: 'Al Busaidi, Ahmed S' },
+}
+
+export const isSupervisorField = (f: WorkField) =>
+  USER_TYPES.includes(f.type) && /supervisor/i.test(f.name)
+
+export const resolveInSeatSupervisor = async (flowUrl: string): Promise<{ user: SiteUser; note: string }> => {
+  const tips = await fetchMailTips(flowUrl, [TPR_SUPERVISORS.primary.email])
+  const oof = (tips[0]?.autoReply ?? '').trim()
+  const chosen = oof ? TPR_SUPERVISORS.b2b : TPR_SUPERVISORS.primary
+  const user = await ensureSiteUser(flowUrl, chosen.email)
+  const note = oof
+    ? `Auto-selected (in seat — ${TPR_SUPERVISORS.primary.name} has an auto-reply active)`
+    : `Auto-selected (in seat — no auto-reply active)`
+  return { user, note }
+}
+
+/** Placeholder for a mandatory text column the task does not answer yet. */
+export const PLACEHOLDER = '-'
+
+/**
+ * Ask the strong (no tools) agent to fill the list's text columns, and pick its
+ * other choice columns, from the task. Replies JSON; a column it cannot answer is
+ * left out (the dialog writes "-" where the list needs one).
+ */
+export const draftCreateFields = async (
+  flowUrl: string,
+  args: { kind: WorkKind; fields: WorkField[]; task: PlannerTask; details: TaskDetails | null; notes: string },
+): Promise<Record<string, string>> => {
+  const { kind, fields } = args
+  if (!fields.length) return {}
+  const cols = fields.map(f => [
+    `- ${f.name} ("${f.title}"${f.required ? ', required' : ''}, ${f.type === 'Note' ? 'multi-line text' : f.type === 'Text' ? `one line${f.maxLength ? `, max ${f.maxLength} chars` : ''}` : `one of: ${f.choices.join(' | ')}`})`,
+    f.description ? `  ${f.description}` : '',
+  ].filter(Boolean).join('\n')).join('\n')
+  const prompt = [
+    `You open a new ${kind.listName} (${kind.id}) item for a reliability engineering team from one Planner task.`,
+    `Fill the columns below from the task only. Plain text (no markdown), professional voice, concise; multi-line`,
+    `columns may use short numbered points. Do NOT invent facts, names, numbers or dates that are not in the material.`,
+    `Leave a column out when the material does not answer it. For a column with choices, use one of the choices`,
+    `exactly, or leave it out.`,
+    `Reply with one JSON object only: {"<column name>": "<value>", ...}. No other text.`,
+    ``,
+    `COLUMNS:`,
+    cols,
+    ``,
+    taskBlock(args.task, args.details),
+    args.notes.trim() ? `\nENGINEER NOTES:\n${args.notes.trim()}` : '',
+  ].join('\n')
+
+  const text = await routerCall<string>(flowUrl, {
+    task: 'chat', target: 'flow', tier: 'strong', useTools: false,
+    sessionId: `new-${kind.id.toLowerCase()}-${args.task.id}-${Date.now()}`, responseFormat: 'text', prompt,
+  })
+  const raw = typeof text === 'string' ? text : JSON.stringify(text)
+  const m = raw.replace(/^```[a-z]*\n?|```\s*$/gi, '').match(/\{[\s\S]*\}/)
+  if (!m) throw new RouterError('The agent did not return the fields. Try again or fill them yourself.', 0)
+  let obj: Record<string, unknown>
+  try { obj = JSON.parse(m[0]) } catch { throw new RouterError('The agent returned unreadable fields. Try again or fill them yourself.', 0) }
+  const out: Record<string, string> = {}
+  for (const f of fields) {
+    const v = obj[f.name]
+    if (v === undefined || v === null) continue
+    const s = (Array.isArray(v) ? v.join('\n') : String(v)).trim()
+    if (!s) continue
+    if (f.choices.length && !f.choices.includes(s)) continue
+    out[f.name] = f.type === 'Text' && f.maxLength ? s.slice(0, f.maxLength) : s
+  }
+  return out
 }

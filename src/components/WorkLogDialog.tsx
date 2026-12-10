@@ -23,7 +23,7 @@ const logStatus = (kind: WorkKind, current: string) =>
   !current || kind.startStatuses.includes(current) || !kind.openStatuses.includes(current) ? kind.working : current
 
 /**
- * Log to / Close a work-log row (STR, ADN, TR, FIR). STR and ADN keep one running
+ * Update / Close a work-log row (STR, ADN, TR, FIR). STR and ADN keep one running
  * Description that ends with "In-progress" (open) or "Completed" (closed); FIR gets
  * its Close Out note on Close; TR has no summary column, so only status and hours
  * change. Nothing is written until the engineer has seen old and new values side by
@@ -191,7 +191,7 @@ export const WorkLogDialog = ({ flowUrl, kind, mode, row: initialRow, tasks, loa
         <div className="px-5 py-4 border-b border-slate-100 flex items-start gap-3">
           <div className="flex-1 min-w-0">
             <div className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
-              {closing ? `Close ${noun}` : `Log to ${noun}`} · {row.key}
+              {closing ? `Close ${noun}` : `Update ${noun}`} · {row.key}
             </div>
             <div className="text-sm font-semibold text-slate-900 truncate">{row.title}</div>
           </div>

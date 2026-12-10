@@ -1,16 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { WorkLogDialog } from './WorkLogDialog'
+import { CreateWorkDialog } from './CreateWorkDialog'
 import { TaskEditor } from './TaskEditor'
 import { StickyNotes, stickyReserve } from './StickyNotes'
 import { loadTaskNotes } from '../taskNotes'
+import { isStale, loadPendingLinks, savePendingLinks, POLL_MS, type PendingLink } from '../pendingLinks'
 import {
   fetchMyTasks, fetchTaskDetails, fmtDate, fmtHours, hoursOf, isDone, loadCache, loadDetailsCache, saveCache,
   saveDetailsCache, taskLabels, updateTask, RouterError,
   type PlannerData, type PlannerTask, type TaskDetails, type TaskPatch,
 } from '../planner'
 import {
-  fetchWorkRows, isClosed, refFromTitle, rowUrl, titleWithoutRef, KIND, WORK_KINDS,
-  type WorkKind, type WorkRef, type WorkRow,
+  fetchRowsByIds, fetchWorkRows, isClosed, kindForBucket, refFromKey, refFromTitle, rowUrl, titleWithoutRef, KIND, WORK_KINDS,
+  type WorkKind, type WorkKindId, type WorkRef, type WorkRow,
 } from '../workLogs'
 
 interface Props {
@@ -56,6 +58,21 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
   // Groups whose Task history is open.
   const [historyOpen, setHistoryOpen] = useState<Set<string>>(new Set())
+  // "Log to STR / FIR / ADN" on a task without an id: the dialog, and rows waiting for their id.
+  const [creating, setCreating] = useState<{ task: PlannerTask; kind: WorkKind } | null>(null)
+  const [links, setLinks] = useState<Map<string, PendingLink>>(loadPendingLinks)
+  const [pollTick, setPollTick] = useState(0)
+  const dataRef = useRef(data)
+  dataRef.current = data
+  const linksRef = useRef(links)
+  linksRef.current = links
+
+  const putLinks = (fn: (m: Map<string, PendingLink>) => void) => setLinks(cur => {
+    const next = new Map(cur)
+    fn(next)
+    savePendingLinks(next)
+    return next
+  })
 
   const hasUrl = /^https:\/\//i.test(flowUrl.trim())
 
@@ -175,6 +192,50 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
   // window when the shell itself closes is dropped, as if undone.
   useEffect(() => () => { timers.current.forEach(clearTimeout) }, [])
 
+  /**
+   * Rows created from a task wait for the list's workflow to fill their id (up to a
+   * minute). Once it is there the task is renamed "<id> - <title>", which moves it
+   * into that row's group. The task keeps its notes, hours, dates and labels.
+   */
+  const pollLinks = async () => {
+    const active = [...linksRef.current.values()].filter(p => !isStale(p))
+    const byKind = new Map<WorkKindId, PendingLink[]>()
+    for (const p of active) byKind.set(p.kind, [...(byKind.get(p.kind) ?? []), p])
+    await Promise.all([...byKind].map(async ([kindId, list]) => {
+      const kind = KIND[kindId]
+      let rows: WorkRow[]
+      try { rows = await fetchRowsByIds(flowUrl, kind, list.map(p => p.itemId)) } catch { return }
+      for (const row of rows) {
+        const ref = refFromKey(kind, row.key)
+        const link = list.find(p => p.itemId === row.Id)
+        if (!ref || !link) continue
+        const task = dataRef.current?.tasks.find(t => t.id === link.taskId)
+        if (!task) continue
+        try {
+          if (!refFromTitle(task.title)) {
+            const title = `${ref.label} - ${task.title}`
+            await updateTask(flowUrl, task.id, { title })
+            patchTask(task.id, { title })
+          }
+          setWorks(prev => {
+            const next = new Map(prev).set(ref.key, row)
+            if (dataRef.current) saveCache(dataRef.current, next)
+            return next
+          })
+          putLinks(m => { m.delete(link.taskId) })
+        } catch (e) {
+          setError(`${ref.label} is created, but "${task.title}" was not renamed: ${e instanceof RouterError ? e.message : 'Planner did not answer.'} It is tried again shortly.`)
+        }
+      }
+    }))
+  }
+
+  useEffect(() => {
+    if (!hasUrl || ![...links.values()].some(p => !isStale(p))) return
+    const t = setTimeout(async () => { await pollLinks(); setPollTick(x => x + 1) }, POLL_MS)
+    return () => clearTimeout(t)
+  }, [links, pollTick, hasUrl, data]) // eslint-disable-line react-hooks/exhaustive-deps
+
   const bucketName = useMemo(() => new Map((data?.buckets ?? []).map(b => [b.id, b.name])), [data])
 
   // Work-log groups first (tasks whose title carries an STR / ADN / TR / FIR id), one
@@ -241,6 +302,10 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
     const checklist = (d?.checklist
       ? (Array.isArray(d.checklist) ? d.checklist.map(c => ({ id: c.id, ...(c.value ?? {}) })) : Object.entries(d.checklist).map(([id, v]) => ({ id, ...v })))
       : []).filter(c => c.id !== hoursItem?.id)
+    // A task in the STR / FIR / Administration bucket without an id can open its row.
+    const link = links.get(t.id)
+    const createKind = !inGroup && !done && !link && !refFromTitle(t.title) ? kindForBucket(bucketName.get(t.bucketId ?? '')) : null
+    const linkStale = link ? isStale(link) : false
     return (
       <div key={t.id} className={`group relative rounded-lg border bg-white ${open ? 'border-slate-300 shadow-sm' : 'border-slate-200'} transition`}>
         <StickyNotes taskId={t.id} notes={notes} onChange={() => setNotesRev(v => v + 1)} />
@@ -277,6 +342,22 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
                     className="font-bold text-slate-800 underline underline-offset-2 hover:text-slate-950">Undo</button>
                 </span>
               )}
+              {link && !linkStale && (
+                <span className="text-[10px] font-semibold text-blue-600 flex items-center gap-1">
+                  <svg className="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="3" strokeDasharray="40 20" /></svg>
+                  {link.kind} created · waiting for its number
+                </span>
+              )}
+              {link && linkStale && (
+                <span className="text-[10px] font-semibold text-amber-700" onClick={e => e.stopPropagation()}>
+                  {link.kind} created, no number yet ·{' '}
+                  <button type="button" onClick={() => putLinks(m => { m.set(t.id, { ...link, since: new Date().toISOString() }) })}
+                    className="font-bold underline underline-offset-2">Check again</button>{' · '}
+                  <a href={rowUrl(KIND[link.kind], link.itemId)} target="_blank" rel="noreferrer" className="font-bold underline underline-offset-2">Open row</a>{' · '}
+                  <button type="button" onClick={() => putLinks(m => { m.delete(t.id) })}
+                    className="font-bold underline underline-offset-2" title="Stop waiting; the row stays in SharePoint">Dismiss</button>
+                </span>
+              )}
             </div>
           </div>
           {done && t.completedDateTime && ticking === undefined ? (
@@ -285,6 +366,13 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
             <span className={`text-xs tabular-nums shrink-0 ${overdue ? 'text-red-600 font-semibold' : 'text-slate-400'}`}>
               {fmtDate(t.dueDateTime)}
             </span>
+          )}
+          {createKind && (
+            <button type="button" onClick={e => { e.stopPropagation(); setCreating({ task: t, kind: createKind }) }}
+              title={`Create a ${createKind.listName} item from this task`}
+              className="h-6 px-2 rounded border border-slate-300 bg-white text-[10px] font-bold text-slate-700 hover:bg-slate-100 shrink-0">
+              Log to {createKind.id}
+            </button>
           )}
         </div>
         {open && (
@@ -416,7 +504,7 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
                           <>
                             <button onClick={() => setDialog({ group: g, mode: 'log' })}
                               className="h-7 px-2.5 rounded border border-slate-300 bg-white text-[11px] font-bold text-slate-700 hover:bg-slate-100">
-                              Log to {kind.id}
+                              Update {kind.id}
                             </button>
                             <button onClick={() => setDialog({ group: g, mode: 'close' })}
                               className="h-7 px-2.5 rounded bg-slate-900 text-[11px] font-bold text-white hover:bg-slate-800">
@@ -477,6 +565,22 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
             return (await loadDetails([editTask.id])).get(editTask.id) ?? null
           }}
           onSaved={(patch) => { if (Object.keys(patch).length) patchTask(editTask.id, patch) }}
+        />
+      )}
+
+      {creating && (
+        <CreateWorkDialog
+          key={creating.task.id}
+          flowUrl={flowUrl}
+          kind={creating.kind}
+          task={creating.task}
+          loadDetails={loadDetails}
+          onClose={() => setCreating(null)}
+          onCreated={itemId => {
+            const taskId = creating.task.id
+            const kind = creating.kind.id
+            putLinks(m => { m.set(taskId, { taskId, kind, itemId, since: new Date().toISOString() }) })
+          }}
         />
       )}
 

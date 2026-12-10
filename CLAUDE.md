@@ -152,8 +152,14 @@ active plan (Management Platform 2026, TPR team) through router task `planner` (
 | `str_update` | writes only `Description`, `Status`, `StatusDate`, `Engineering_x0020_Hours`; `IF-MATCH` etag, 409 when changed |
 | `task_update` | (v1.9) `fields`: title, bucketId, percentComplete, start/due (null clears), categories. Reads the task first and writes every field back, so untouched ones stay; no ETag in the Planner connector |
 | `task_details_update` | (v1.9) description, checklist `[{id,title,isChecked}]`, references `[{resourceLink,alias,type}]`; a part left out stays |
-| `work_get` | (v1.10) `kind` STR/ADN/TR/FIR + `keys[]` → rows in one shape (`Id, etag, key, title, summary, status, statusDate, hours, closedDate, person, deadline…`). Column names live only in the router (`WORK_KINDS`, `planner_flow.py`) |
+| `work_get` | (v1.10; `ids` v1.13) `kind` STR/ADN/TR/FIR + `keys[]` and/or `ids[]` → rows in one shape (`Id, etag, key, title, summary, status, statusDate, hours, closedDate, person, deadline…`). Column names live only in the router (`WORK_KINDS`, `planner_flow.py`) |
 | `work_update` | (v1.10) `kind`, `itemId`, `etag`, `fields`: summary/status/statusDate/hours/closedDate; a field the list has no column for is ignored; 409 when changed |
+| `work_attach` | (v1.11; `replace` v1.12) `kind`, `itemId`, `name`, `contentBase64`, `replace?` → attaches a report to the row |
+| `work_schema` | (v1.13) `kind` → `{kind, key, person, fields}`: writable columns of that list (name, title, type, required, choices, default, description, maxLength) |
+| `work_create` | (v1.13) `kind`, `fields: [{name, value}]` → `{ok, Id, etag}`; keeps only writable columns, never writes the id column, sets the person column to the caller |
+| `user_search` | (v1.14) `query` (≥2 chars) → `{users}` via SharePoint directory people picker (`ClientPeoplePickerSearchUser`) |
+| `user_ensure` | (v1.14) `login` → `{id, title, email, login}` via SharePoint `ensureuser` (resolves directory user to SharePoint User Id) |
+| `mail_tips` | (v1.14) `emails[]` → `{tips: [{email, autoReply}]}` via Office 365 Outlook `GetMailTips_V2` |
 
 `str_get` / `str_update` stay in the router; the shell uses them only for STR when the router predates v1.10
 (it answers "Unknown planner op"), and then shows "Import AI Router v1.10" for ADN/TR/FIR.
@@ -173,9 +179,10 @@ active plan (Management Platform 2026, TPR team) through router task `planner` (
 - Running summaries (STR, ADN) are **one summary** of the work (plain text, numbered points) whose last line is
   `In-progress` until the row is closed, then `Completed`. The shell adds that line itself (`withStatusLine`)
   and strips any the model writes.
-- **Log to X** / **Close X** (`WorkLogDialog.tsx`): pick tasks + notes → AI draft (router `chat`, tier
+- **Log to STR / FIR / ADN** (`CreateWorkDialog.tsx`, `PeoplePicker.tsx`, `src/pendingLinks.ts`): shown on open Planner tasks that have **no id yet** and sit in the matching bucket (`Swift Technical Response` → STR, `Field Inspection Report(s)` → FIR, `Administration` / `TPR Administration` → ADN; never TR). Reads the list's writable columns (`work_schema`), hides supervisor-evaluation (`BT`/`JT`/`Trait`/`EvaluationComment`) and internal/legacy columns, asks AI (`draftCreateFields`) to fill text/choice columns from the task's title, notes and checklist, defaults any unanswered mandatory text column to `-` (and `OxyIdentifier` to `N/A`), and auto-picks the in-seat TPR supervisor on FIR (`mail_tips` on `Ibrahim_AlNaabi@oxy.com`: no auto-reply → Ibrahim, auto-reply active → `Ahmed_AlBusaidi2@oxy.com`, editable via the SharePoint directory `PeoplePicker`). Shows a preview, creates the row (`work_create`), shows a waiting indicator (persisted in `localStorage["reliability-hub-pending-links"]`), polls `work_get` by `ids` every 5 s (up to 3 min), and then renames the original task via `task_update` to `<ID> - <original title>` so it moves into that work-log group with all notes/hours/sticky notes intact. The blank task the SharePoint workflow creates is left alone for follow-up scheduling.
+- **Update X** / **Close X** (`WorkLogDialog.tsx`, on already-linked open rows): pick tasks + notes → AI draft (router `chat`, tier
   `strong`, no tools; task hours go into the prompt) → editable → old/new preview → Apply. Nothing is written
-  without Apply. Log offers only the list's open statuses and moves Backlog/Received rows to the working status;
+  without Apply. Update offers only the list's open statuses and moves Backlog/Received rows to the working status;
   Close offers the closed ones and warns about open tasks. Hours field adds to the row total.
 - **Close needs a report** (STR, TR, FIR; `report` on WorkKind, not ADN). Close shows "Report needed" and blocks
   Review until the row has an attachment (`attachments`, router v1.11) or TPR Reporter answers `attached: true`.
