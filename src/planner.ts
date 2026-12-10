@@ -1,17 +1,14 @@
 import { storageGet, storageSet } from './safeStorage'
 
 /**
- * My Work: the engineer's Planner tasks and the STR log rows they belong to.
+ * My Work: the engineer's Planner tasks. The work-log rows they belong to (STR, ADN,
+ * TR, FIR) live in workLogs.ts.
  *
- * Everything goes through the OXY Connection Flow, router task `planner` (v1.7):
- *   op tasks        → { plan, buckets, categories, tasks }   your tasks in the active plan
- *   op task_details → Planner task details (description, checklist, references)
- *   op str_get      → { items }   rows of the Swift Technical Response list
- *   op str_update   → { ok }      Description / Status / StatusDate / EngineeringHours only
- *
- * Planner is the daily to-do list; the STR list is the log of the work. Finishing a
- * task never closes its STR. The STR's Description is one running summary that ends
- * with the line "In-progress" until the row is closed, then "Completed".
+ * Everything goes through the OXY Connection Flow, router task `planner`:
+ *   op tasks               → { plan, buckets, categories, tasks }   your tasks in the active plan
+ *   op task_details        → Planner task details (description, checklist, references)
+ *   op task_update         → writes title, bucket, progress, dates, labels (v1.9)
+ *   op task_details_update → writes notes, checklist, links (v1.9)
  */
 
 export interface PlannerTask {
@@ -82,62 +79,6 @@ export const linksOf = (d?: TaskDetails | null): TaskLink[] => {
 
 const safeDecode = (s: string) => { try { return decodeURIComponent(s) } catch { return s } }
 
-export interface StrRow {
-  Id: number
-  Title?: string
-  InternalSequenceNumber?: string
-  OxyIdentifier?: string
-  Description?: string | null
-  Status?: string | null
-  StatusDate?: string | null
-  Engineering_x0020_Hours?: number | null
-  StartDate?: string | null
-  Deadline?: string | null
-  Modified?: string
-  Proponent?: { Title?: string; EMail?: string } | null
-  'odata.etag'?: string
-}
-
-export const STR_STATUSES = ['Waiting TPR Action', 'In-Progress', 'Waiting Requester Action', 'Completed', 'Cancelled'] as const
-
-export const STR_LIST_URL =
-  'https://oxyinc.sharepoint.com/sites/TotalProcessReliability/Lists/Swift%20Technical%20Response'
-
-/** The last line of an open STR's Description, and of a closed one. */
-export const OPEN_LINE = 'In-progress'
-export const CLOSED_LINE = 'Completed'
-
-// ── STR ids in task titles ────────────────────────────────────────────────────
-
-/** "STR_2026_0272", "STR-2026-272", "str 2026 0272" … */
-const STR_RE = /\bSTR[\s_-]*(\d{4})[\s_-]*(\d{1,4})\b/i
-
-/** A stable key for an STR whatever its spelling: "2026_272". */
-export const strKey = (year: string, num: string) => `${year}_${parseInt(num, 10)}`
-
-export interface StrRef { key: string; label: string; year: string; num: string }
-
-export const strFromTitle = (title: string): StrRef | null => {
-  const m = STR_RE.exec(title)
-  if (!m) return null
-  const [, year, num] = m
-  const label = `STR_${year}_${year >= '2026' ? num.padStart(4, '0') : num.padStart(3, '0')}`
-  return { key: strKey(year, num), label, year, num }
-}
-
-export const strFromRow = (row: StrRow): StrRef | null =>
-  row.InternalSequenceNumber ? strFromTitle(row.InternalSequenceNumber) : null
-
-/** The task title without its STR prefix: "STR_2026_0272 - Confirm …" → "Confirm …". */
-export const titleWithoutStr = (title: string) =>
-  title.replace(STR_RE, '').replace(/^[\s:–—-]+/, '').trim() || title
-
-/** Spellings the list may hold for one STR (2023 used 3 digits, 2026 uses 4). */
-const seqVariants = (ref: StrRef) => {
-  const n = parseInt(ref.num, 10)
-  return [...new Set([3, 4].map(w => `STR_${ref.year}_${String(n).padStart(w, '0')}`))]
-}
-
 // ── Planner labels ────────────────────────────────────────────────────────────
 
 /** Planner's 25 label colours, by slot (category1 … category25). */
@@ -202,7 +143,7 @@ export class RouterError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string) { super(message) }
 }
 
-const call = async <T>(flowUrl: string, body: object, timeoutMs = 110000): Promise<T> => {
+export const routerCall = async <T>(flowUrl: string, body: object, timeoutMs = 110000): Promise<T> => {
   if (!/^https:\/\//i.test(flowUrl.trim())) throw new RouterError('Set the OXY Connection Flow URL in Settings first.', 0, 'no_url')
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(), timeoutMs)
@@ -237,7 +178,7 @@ const call = async <T>(flowUrl: string, body: object, timeoutMs = 110000): Promi
 }
 
 export const fetchMyTasks = async (flowUrl: string): Promise<PlannerData> => {
-  const d = await call<Omit<PlannerData, 'fetchedAt'>>(flowUrl, { task: 'planner', op: 'tasks' })
+  const d = await routerCall<Omit<PlannerData, 'fetchedAt'>>(flowUrl, { task: 'planner', op: 'tasks' })
   return {
     plan: d.plan ?? { id: '' },
     buckets: Array.isArray(d.buckets) ? d.buckets : [],
@@ -248,28 +189,7 @@ export const fetchMyTasks = async (flowUrl: string): Promise<PlannerData> => {
 }
 
 export const fetchTaskDetails = (flowUrl: string, id: string) =>
-  call<TaskDetails>(flowUrl, { task: 'planner', op: 'task_details', id })
-
-/** STR rows for these refs, keyed by strKey. Refs the list does not hold are absent. */
-export const fetchStrRows = async (flowUrl: string, refs: StrRef[]): Promise<Map<string, StrRow>> => {
-  const seqs = [...new Set(refs.flatMap(seqVariants))]
-  const out = new Map<string, StrRow>()
-  for (let i = 0; i < seqs.length; i += 50) {
-    const d = await call<{ items?: StrRow[] }>(flowUrl, { task: 'planner', op: 'str_get', seqs: seqs.slice(i, i + 50) })
-    for (const row of d.items ?? []) {
-      const ref = strFromRow(row)
-      if (ref) out.set(ref.key, row)
-    }
-  }
-  return out
-}
-
-export interface StrPatch {
-  Description?: string
-  Status?: string
-  StatusDate?: string
-  EngineeringHours?: number
-}
+  routerCall<TaskDetails>(flowUrl, { task: 'planner', op: 'task_details', id })
 
 /** Fields `task_update` writes; anything left out stays as it is in Planner. null clears a date. */
 export interface TaskPatch {
@@ -283,104 +203,36 @@ export interface TaskPatch {
 }
 
 export const updateTask = (flowUrl: string, id: string, fields: TaskPatch) =>
-  call<Partial<PlannerTask>>(flowUrl, { task: 'planner', op: 'task_update', id, fields })
+  routerCall<Partial<PlannerTask>>(flowUrl, { task: 'planner', op: 'task_update', id, fields })
 
 /** Notes, checklist and links; a part left out stays as it is. */
 export interface DetailsPatch { description?: string; checklist?: ChecklistItem[]; references?: TaskLink[] }
 
 export const updateTaskDetails = (flowUrl: string, id: string, patch: DetailsPatch) =>
-  call<TaskDetails>(flowUrl, { task: 'planner', op: 'task_details_update', id, ...patch })
+  routerCall<TaskDetails>(flowUrl, { task: 'planner', op: 'task_details_update', id, ...patch })
 
 /** A new checklist item id: Planner wants a short unique string. */
 export const newChecklistId = () => String(Math.floor(10000 + Math.random() * 89999))
-
-export const updateStr = (flowUrl: string, row: StrRow, fields: StrPatch) =>
-  call<{ ok: boolean }>(flowUrl, { task: 'planner', op: 'str_update', itemId: row.Id, etag: row['odata.etag'], fields })
-
-// ── Description drafting ──────────────────────────────────────────────────────
-
-/** Remove a trailing "In-progress" / "Completed" status line. */
-export const stripStatusLine = (text: string) =>
-  text.replace(/\s+$/, '').replace(/(?:\r?\n|^)\s*(?:in[\s-]?progress|completed)\.?\s*$/i, '').replace(/\s+$/, '')
-
-/** The Description as it is written to the list: summary, then the status line. */
-export const withStatusLine = (summary: string, closed: boolean) => {
-  const body = stripStatusLine(summary)
-  return `${body}${body ? '\n\n' : ''}${closed ? CLOSED_LINE : OPEN_LINE}`
-}
-
-const checklistText = (d: TaskDetails | null) => {
-  const c = d?.checklist
-  if (!c) return ''
-  const items = Array.isArray(c)
-    ? c.map(i => i.value ?? {})
-    : Object.values(c)
-  return items.map(i => `- [${i.isChecked ? 'x' : ' '}] ${i.title ?? ''}`).join('\n')
-}
-
-/**
- * Ask the router's strong (no tools) agent for the new running summary. The status
- * line is added by the shell, never trusted from the model.
- */
-export const draftDescription = async (
-  flowUrl: string,
-  args: { row: StrRow; tasks: PlannerTask[]; details: Map<string, TaskDetails | null>; notes: string; closing: boolean },
-): Promise<string> => {
-  const taskBlock = args.tasks.map(t => {
-    const d = args.details.get(t.id) ?? null
-    return [
-      `TASK: ${t.title}`,
-      `Progress: ${t.percentComplete ?? 0}%${t.completedDateTime ? `, completed ${t.completedDateTime.slice(0, 10)}` : ''}`,
-      d?.description ? `Task notes:\n${d.description}` : '',
-      checklistText(d) ? `Checklist:\n${checklistText(d)}` : '',
-    ].filter(Boolean).join('\n')
-  }).join('\n\n')
-
-  const prompt = [
-    `You maintain the Description of one Swift Technical Response (STR) log row for a reliability engineering team.`,
-    `The Description is ONE running summary of all work done on this STR, written as short numbered points in plain text`,
-    `(no markdown, no headings), in the engineer's professional voice, past tense. Keep every fact already in it, merge the`,
-    `new work in, and do not invent anything that is not in the material below.`,
-    args.closing
-      ? `This STR is being CLOSED: finish with a short final point stating the outcome / recommendation.`
-      : `This STR is still open.`,
-    `Do NOT write a status line such as "In-progress" or "Completed"; it is added separately.`,
-    `Reply with the new Description text only.`,
-    ``,
-    `STR: ${args.row.InternalSequenceNumber ?? ''} — ${args.row.Title ?? ''}`,
-    `CURRENT DESCRIPTION:`,
-    stripStatusLine(args.row.Description ?? '') || '(empty)',
-    ``,
-    `WORK DONE (Planner tasks):`,
-    taskBlock || '(none)',
-    args.notes.trim() ? `\nENGINEER NOTES:\n${args.notes.trim()}` : '',
-  ].join('\n')
-
-  const text = await call<string>(flowUrl, {
-    task: 'chat', target: 'flow', tier: 'strong', useTools: false,
-    sessionId: `str-${args.row.Id}-${Date.now()}`, responseFormat: 'text', prompt,
-  })
-  return stripStatusLine(String(text).replace(/^```[a-z]*\n?|```\s*$/gi, '').trim())
-}
 
 // ── Cache ─────────────────────────────────────────────────────────────────────
 
 const CACHE_KEY = 'reliability-hub-planner'
 
-interface Cache { data: PlannerData; strs: [string, StrRow][] }
+/** `works` holds work-log rows by WorkRef key; caches from before v1.10 (`strs`) are ignored. */
+interface Cache<R> { data: PlannerData; works?: [string, R][] }
 
-export const loadCache = (): { data: PlannerData; strs: Map<string, StrRow> } | null => {
+export const loadCache = <R>(): { data: PlannerData; works: Map<string, R> } | null => {
   try {
     const raw = storageGet(CACHE_KEY)
     if (!raw) return null
-    const c = JSON.parse(raw) as Cache
+    const c = JSON.parse(raw) as Cache<R>
     if (!c?.data?.tasks) return null
-    return { data: c.data, strs: new Map(c.strs ?? []) }
+    return { data: c.data, works: new Map(c.works ?? []) }
   } catch { return null }
 }
 
-export const saveCache = (data: PlannerData, strs: Map<string, StrRow>) =>
-  storageSet(CACHE_KEY, JSON.stringify({ data, strs: [...strs] } satisfies Cache))
+export const saveCache = <R>(data: PlannerData, works: Map<string, R>) =>
+  storageSet(CACHE_KEY, JSON.stringify({ data, works: [...works] } satisfies Cache<R>))
 
 /** Task details already loaded, so expanding a task after a reload shows them at once. */
 const DETAILS_KEY = 'reliability-hub-planner-details'

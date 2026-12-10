@@ -138,7 +138,7 @@ email (`emailFromTeams`), because that email names the copy.
   upgrading and import as a second set.
 - The owner keeps importing the base zip; a download from the panel makes them a second set.
 
-## My Work (Planner + STR log)
+## My Work (Planner + work logs: STR, ADN, TR, FIR)
 
 The home screen has two views, **My Work** (default) and **Apps** (`localStorage["reliability-hub-view"]`).
 My Work (`src/components/PlannerView.tsx`, `src/planner.ts`) shows the engineer's own Planner tasks in the
@@ -152,33 +152,47 @@ active plan (Management Platform 2026, TPR team) through router task `planner` (
 | `str_update` | writes only `Description`, `Status`, `StatusDate`, `Engineering_x0020_Hours`; `IF-MATCH` etag, 409 when changed |
 | `task_update` | (v1.9) `fields`: title, bucketId, percentComplete, start/due (null clears), categories. Reads the task first and writes every field back, so untouched ones stay; no ETag in the Planner connector |
 | `task_details_update` | (v1.9) description, checklist `[{id,title,isChecked}]`, references `[{resourceLink,alias,type}]`; a part left out stays |
+| `work_get` | (v1.10) `kind` STR/ADN/TR/FIR + `keys[]` → rows in one shape (`Id, etag, key, title, summary, status, statusDate, hours, closedDate, person, deadline…`). Column names live only in the router (`WORK_KINDS`, `planner_flow.py`) |
+| `work_update` | (v1.10) `kind`, `itemId`, `etag`, `fields`: summary/status/statusDate/hours/closedDate; a field the list has no column for is ignored; 409 when changed |
 
-- **Planner is the daily to-do list; the STR list is the log.** Many tasks per STR. Finishing a task never
-  closes its STR. Tasks whose title carries `STR_YYYY_NNNN` (any `_`/`-`/space spelling) are grouped under
-  their STR row; 2023 ids have 3 digits, 2026 ids 4, so lookups send both spellings (`strKey` = `2026_272`).
-- STR `Description` is **one running summary** of the work (plain text, numbered points) whose last line is
+`str_get` / `str_update` stay in the router; the shell uses them only for STR when the router predates v1.10
+(it answers "Unknown planner op"), and then shows "Import AI Router v1.10" for ADN/TR/FIR.
+
+- **Planner is the daily to-do list; the work log is the log.** Four TPR lists (`src/workLogs.ts`, `WORK_KINDS`):
+
+  | Kind | List | Id in task title | Summary column | Close |
+  |---|---|---|---|---|
+  | STR | Swift Technical Response | `STR_2026_0272` | Description, running, + status line | Completed |
+  | ADN | Administrative Matter Tracker | `ADN_2026_0777` | Description, running, + status line | Completed (hours ≤ 30) |
+  | TR | Technical Request Tracking | `TR-26029` (key = list Title) | none: status + hours only | pick a Closed … status; stamps Closed Date |
+  | FIR | Field Inspection Reports Troubleshooting | `FIR-26156` (key = list Title) | Close Out (`field_14`), written on Close only | pick Complete …; stamps Closed Date (hours ≤ 10) |
+
+  Many tasks per row; finishing a task never closes its row. A title is grouped under the first id it carries
+  (any `_`/`-`/space spelling). STR/ADN ids from 2023/2024 have 3 digits, 2026 ids 4, so lookups send both.
+  TR's `REQUEST DESCRIPTION` and FIR's Findings/Recommendations are the requester's / the report's text: never written.
+- Running summaries (STR, ADN) are **one summary** of the work (plain text, numbered points) whose last line is
   `In-progress` until the row is closed, then `Completed`. The shell adds that line itself (`withStatusLine`)
   and strips any the model writes.
-- **Log to STR** / **Close STR** (`StrDialog.tsx`): pick tasks + notes → AI draft (router `chat`, tier
-  `strong`, no tools) → editable → old/new preview → Apply. Nothing is written without Apply. Log never sets
-  Completed/Cancelled; Close sets Completed + Status Date and warns about open tasks. Hours field adds to the total.
-- Other lists for later: TR = `Technical Request Tracking`, FIR = `Field Inspection Reports Troubleshooting`
-  (TPR site). Planner labels: slot names in TPR list `ActivePlan_Labels` (category9 = Swift Technical
+- **Log to X** / **Close X** (`WorkLogDialog.tsx`): pick tasks + notes → AI draft (router `chat`, tier
+  `strong`, no tools; task hours go into the prompt) → editable → old/new preview → Apply. Nothing is written
+  without Apply. Log offers only the list's open statuses and moves Backlog/Received rows to the working status;
+  Close offers the closed ones and warns about open tasks. Hours field adds to the row total.
+- Planner labels: slot names in TPR list `ActivePlan_Labels` (category9 = Swift Technical
   Response, category15 = Deferral & Waiver …), fallback copy in `planner.ts`.
 - The last answer is cached (`localStorage["reliability-hub-planner"]`) and shown while refreshing.
 - **Completing tasks** (any task): the round checkbox ticks at once with an Undo for 5 s (`UNDO_MS`), then
-  `task_update` sets percentComplete 100 (unticking a done task sets 0). Nothing touches the STR list.
-- **Task history**: completed tasks leave the main list. Each STR group and bucket ends with a collapsed
-  "Task history (n)" fold (newest first). Closed STRs and buckets with nothing open hide unless searching.
+  `task_update` sets percentComplete 100 (unticking a done task sets 0). Nothing touches the work-log lists.
+- **Task history**: completed tasks leave the main list. Each work-log group and bucket ends with a collapsed
+  "Task history (n)" fold (newest first). Closed rows and buckets with nothing open hide unless searching.
 - **Task hours = the checklist.** TPR convention: a task's hours spent are one unticked checklist item titled
   with the number ("2"); `hoursOf()` reads the first numeric item. The editor shows it as an Hours field; other
-  checklist items are sent back unchanged. The STR row's `Engineering_x0020_Hours` is a separate number, typed in
-  Log to STR (adds to the total); it is never summed from task hours.
+  checklist items are sent back unchanged. A work-log row's Engineering Hours is a separate number, typed in
+  Log to X (adds to the total); it is never summed from task hours.
 - **Edit task** (`TaskEditor.tsx`, any task, manual, no AI): title, bucket, progress, dates, labels, notes,
   hours, links. Save sends only changed fields. Priority, assignees and repeat stay in Planner (the
   connector cannot write them). If Planner keeps a removed checklist item or link, the panel says so.
 - **Sticky notes** (`StickyNotes.tsx`, `src/taskNotes.ts`): the engineer's own quick notes per task, on this device only
-  (`localStorage["reliability-hub-task-notes"]`, keyed by Planner task id; never written to Planner or the STR list).
+  (`localStorage["reliability-hub-task-notes"]`, keyed by Planner task id; never written to Planner or the work-log lists).
   They are absolutely positioned on the card's top-right edge so the card never grows; the card reserves
   `stickyReserve(n)` px on the right. A blank note peeks from the right edge on hover to add one.
 

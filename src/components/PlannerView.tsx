@@ -1,29 +1,32 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { StrDialog } from './StrDialog'
+import { WorkLogDialog } from './WorkLogDialog'
 import { TaskEditor } from './TaskEditor'
 import { StickyNotes, stickyReserve } from './StickyNotes'
 import { loadTaskNotes } from '../taskNotes'
 import {
-  fetchMyTasks, fetchStrRows, fetchTaskDetails, fmtDate, fmtHours, hoursOf, isDone, loadCache, loadDetailsCache, saveCache,
-  saveDetailsCache, strFromTitle,
-  taskLabels, titleWithoutStr, updateTask, RouterError, STR_LIST_URL,
-  type PlannerData, type PlannerTask, type StrRef, type StrRow, type TaskDetails, type TaskPatch,
+  fetchMyTasks, fetchTaskDetails, fmtDate, fmtHours, hoursOf, isDone, loadCache, loadDetailsCache, saveCache,
+  saveDetailsCache, taskLabels, updateTask, RouterError,
+  type PlannerData, type PlannerTask, type TaskDetails, type TaskPatch,
 } from '../planner'
+import {
+  fetchWorkRows, isClosed, refFromTitle, rowUrl, titleWithoutRef, KIND, WORK_KINDS,
+  type WorkKind, type WorkRef, type WorkRow,
+} from '../workLogs'
 
 interface Props {
   flowUrl: string
   onOpenSettings: () => void
 }
 
-interface StrGroup { ref: StrRef; row?: StrRow; tasks: PlannerTask[] }
+interface WorkGroup { ref: WorkRef; kind: WorkKind; row?: WorkRow; tasks: PlannerTask[] }
 
-const STATUS_STYLE: Record<string, string> = {
-  'Waiting TPR Action': 'bg-amber-50 text-amber-700 border-amber-200',
-  'In-Progress': 'bg-blue-50 text-blue-700 border-blue-200',
-  'Waiting Requester Action': 'bg-purple-50 text-purple-700 border-purple-200',
-  'Completed': 'bg-emerald-50 text-emerald-700 border-emerald-200',
-  'Cancelled': 'bg-slate-100 text-slate-500 border-slate-200',
-}
+/** Status pill colours, by what the status means rather than its exact words (each list has its own). */
+const statusStyle = (kind: WorkKind, status: string) =>
+  /cancel/i.test(status) ? 'bg-slate-100 text-slate-500 border-slate-200'
+    : isClosed(kind, status) ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+    : /requester|requested/i.test(status) ? 'bg-purple-50 text-purple-700 border-purple-200'
+    : /waiting|pending|review|amendment|backlog|received|screened/i.test(status) ? 'bg-amber-50 text-amber-700 border-amber-200'
+    : 'bg-blue-50 text-blue-700 border-blue-200'
 
 const byDue = (a: PlannerTask, b: PlannerTask) =>
   (a.dueDateTime ?? '9999').localeCompare(b.dueDateTime ?? '9999') || a.title.localeCompare(b.title)
@@ -34,9 +37,9 @@ const byCompleted = (a: PlannerTask, b: PlannerTask) =>
 const UNDO_MS = 5000
 
 export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
-  const cached = useMemo(loadCache, [])
+  const cached = useMemo(() => loadCache<WorkRow>(), [])
   const [data, setData] = useState<PlannerData | null>(cached?.data ?? null)
-  const [strs, setStrs] = useState<Map<string, StrRow>>(cached?.strs ?? new Map())
+  const [works, setWorks] = useState<Map<string, WorkRow>>(cached?.works ?? new Map())
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
@@ -46,7 +49,7 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
   // Bumped when a sticky note changes, so the cards re-read their notes.
   const [, setNotesRev] = useState(0)
   const [expanded, setExpanded] = useState<string | null>(null)
-  const [dialog, setDialog] = useState<{ group: StrGroup; mode: 'log' | 'close' } | null>(null)
+  const [dialog, setDialog] = useState<{ group: WorkGroup; mode: 'log' | 'close' } | null>(null)
   const [editing, setEditing] = useState<string | null>(null)
   // Ticks waiting out their Undo: task id → the progress to write.
   const [pending, setPending] = useState<Map<string, number>>(new Map())
@@ -63,14 +66,17 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
     try {
       const d = await fetchMyTasks(flowUrl)
       setData(d)
-      const refs = new Map<string, StrRef>()
-      for (const t of d.tasks) { const r = strFromTitle(t.title); if (r) refs.set(r.key, r) }
-      let rows = strs
+      const refs = new Map<string, WorkRef>()
+      for (const t of d.tasks) { const r = refFromTitle(t.title); if (r) refs.set(r.key, r) }
+      let rows = works
       if (refs.size) {
-        try { rows = await fetchStrRows(flowUrl, [...refs.values()]) }
-        catch (e) { setError(`Tasks loaded, but the STR list could not be read: ${(e as Error).message}`) }
+        const got = await fetchWorkRows(flowUrl, [...refs.values()])
+        // A list that could not be read keeps its last known rows.
+        rows = new Map([...works].filter(([k]) => { const r = refs.get(k); return !!r && got.failed.has(r.kind) }))
+        got.rows.forEach((v, k) => rows.set(k, v))
+        if (got.errors.length) setError(`Tasks loaded, but some work lists could not be read. ${got.errors.join(' ')}`)
       }
-      setStrs(rows)
+      setWorks(rows)
       saveCache(d, rows)
     } catch (e) {
       setError(e instanceof RouterError ? e.message : 'Could not load your tasks.')
@@ -82,9 +88,10 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
   // Load on open; the cached copy shows meanwhile.
   useEffect(() => { refresh() }, [flowUrl]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const reloadStr = async (ref: StrRef) => {
-    const rows = await fetchStrRows(flowUrl, [ref])
-    setStrs(prev => {
+  const reloadRow = async (ref: WorkRef) => {
+    const { rows, errors } = await fetchWorkRows(flowUrl, [ref])
+    if (errors.length) throw new RouterError(errors.join(' '), 0)
+    setWorks(prev => {
       const next = new Map(prev)
       const row = rows.get(ref.key)
       if (row) next.set(ref.key, row)
@@ -136,7 +143,7 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
         return next
       })
       const next = { ...cur, tasks }
-      saveCache(next, strs)
+      saveCache(next, works)
       return next
     })
   }
@@ -170,34 +177,36 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
 
   const bucketName = useMemo(() => new Map((data?.buckets ?? []).map(b => [b.id, b.name])), [data])
 
-  // STR groups first (tasks whose title carries an STR id), then the rest by bucket.
-  // Every task is placed; each group then splits into open tasks and its Task history.
-  const { groups, others } = useMemo(() => {
+  // Work-log groups first (tasks whose title carries an STR / ADN / TR / FIR id), one
+  // section per log, then the rest by bucket. Every task is placed; each group then
+  // splits into open tasks and its Task history.
+  const { sections, others, groupCount } = useMemo(() => {
     const q = query.trim().toLowerCase()
     const visible = (data?.tasks ?? [])
       .filter(t => !q || t.title.toLowerCase().includes(q))
-    const g = new Map<string, StrGroup>()
+    const g = new Map<string, WorkGroup>()
     const rest = new Map<string, PlannerTask[]>()
     for (const t of visible) {
-      const ref = strFromTitle(t.title)
+      const ref = refFromTitle(t.title)
       if (ref) {
-        const cur = g.get(ref.key) ?? { ref, row: strs.get(ref.key), tasks: [] }
-        cur.tasks.push(t)
+        const cur = g.get(ref.key) ?? { ref, kind: KIND[ref.kind], row: works.get(ref.key), tasks: [] }
         g.set(ref.key, cur)
       } else {
         const b = bucketName.get(t.bucketId ?? '') ?? 'No bucket'
         rest.set(b, [...(rest.get(b) ?? []), t])
       }
     }
-    // A group keeps every task of its STR (open and done) for the dialogs.
+    // A group keeps every task of its row (open and done) for the dialogs.
     for (const grp of g.values()) {
-      grp.tasks = (data?.tasks ?? []).filter(t => strFromTitle(t.title)?.key === grp.ref.key).sort(byDue)
+      grp.tasks = (data?.tasks ?? []).filter(t => refFromTitle(t.title)?.key === grp.ref.key).sort(byDue)
     }
+    const all = [...g.values()].sort((a, b) => b.ref.label.localeCompare(a.ref.label, undefined, { numeric: true }))
     return {
-      groups: [...g.values()].sort((a, b) => b.ref.key.localeCompare(a.ref.key, undefined, { numeric: true })),
+      sections: WORK_KINDS.map(kind => ({ kind, groups: all.filter(x => x.kind.id === kind.id) })).filter(x => x.groups.length),
+      groupCount: all.length,
       others: [...rest.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([name, ts]) => ({ name, tasks: ts.sort(byDue) })),
     }
-  }, [data, strs, query, bucketName])
+  }, [data, works, query, bucketName])
 
   /** Open in the main list: not done, or ticked but still inside its Undo window. */
   const inMain = (t: PlannerTask) => !isDone(t) || pending.get(t.id) === 100
@@ -248,7 +257,7 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
           </button>
           <div className="min-w-0 flex-1">
             <div className={`text-sm ${shownDone ? 'line-through text-slate-400' : 'text-slate-800'}`}>
-              {inGroup ? titleWithoutStr(t.title) : t.title}
+              {inGroup ? titleWithoutRef(t.title) : t.title}
             </div>
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
               {labels.map(l => (
@@ -359,47 +368,47 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
         <div className="mb-4 px-4 py-3 rounded border border-red-200 bg-red-50 text-sm text-red-700">{error}</div>
       )}
 
-      {/* STR groups */}
-      {groups.length > 0 && (
-        <section className="mb-8">
-          <h2 className="text-xs font-bold uppercase tracking-wide text-slate-400 mb-3">Swift Technical Responses</h2>
+      {/* Work-log groups: STR, ADN, TR, FIR */}
+      {sections.map(({ kind, groups }) => (
+        <section key={kind.id} className="mb-8">
+          <h2 className="text-xs font-bold uppercase tracking-wide text-slate-400 mb-3">{kind.section}</h2>
           <div className="space-y-4">
             {groups.map(g => {
               const row = g.row
-              const status = row?.Status ?? ''
-              const closed = status === 'Completed' || status === 'Cancelled'
+              const status = row?.status ?? ''
+              const closed = isClosed(kind, status)
               const q = query.trim().toLowerCase()
               const mine = q ? g.tasks.filter(t => t.title.toLowerCase().includes(q)) : g.tasks
               const shown = mine.filter(inMain)
               const done = history(mine)
-              // A closed STR with nothing open drops out of view (search still finds it).
+              // A closed row with nothing open drops out of view (search still finds it).
               if (!shown.length && closed && !searching) return null
               return (
                 <div key={g.ref.key} className="rounded-xl border border-slate-200 bg-slate-50/60">
                   <div className="px-4 py-3 flex flex-wrap items-start gap-3">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-mono text-xs font-bold text-slate-900">{row?.InternalSequenceNumber ?? g.ref.label}</span>
+                        <span className="font-mono text-xs font-bold text-slate-900">{row?.key ?? g.ref.label}</span>
                         {status && (
-                          <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${STATUS_STYLE[status] ?? 'bg-white text-slate-600 border-slate-200'}`}>
+                          <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${statusStyle(kind, status)}`}>
                             {status}
                           </span>
                         )}
-                        {!row && <span className="text-[10px] text-slate-400">not found in the STR list</span>}
+                        {!row && <span className="text-[10px] text-slate-400">not found in the {kind.listName} list</span>}
                       </div>
-                      {row?.Title && <div className="text-sm font-semibold text-slate-800 mt-1">{row.Title}</div>}
+                      {row?.title && <div className="text-sm font-semibold text-slate-800 mt-1">{row.title}</div>}
                       {row && (
                         <div className="text-[11px] text-slate-500 mt-1 flex flex-wrap gap-x-3">
-                          {row.Proponent?.Title && <span>Proponent: {row.Proponent.Title}</span>}
-                          <span>Hours: {row.Engineering_x0020_Hours ?? 0}</span>
-                          {row.Deadline && <span>Deadline: {fmtDate(row.Deadline)}</span>}
-                          {row.StatusDate && <span>Status date: {fmtDate(row.StatusDate)}</span>}
+                          {row.person?.Title && <span>{kind.id === 'STR' || kind.id === 'ADN' ? 'Proponent' : 'Engineer'}: {row.person.Title}</span>}
+                          <span>Hours: {fmtHours(row.hours ?? 0)}</span>
+                          {row.deadline && <span>Deadline: {fmtDate(row.deadline)}</span>}
+                          {row.statusDate && <span>Status date: {fmtDate(row.statusDate)}</span>}
                         </div>
                       )}
                     </div>
                     {row && (
                       <div className="flex items-center gap-2 shrink-0">
-                        <a href={`${STR_LIST_URL}/DispForm.aspx?ID=${row.Id}`} target="_blank" rel="noreferrer"
+                        <a href={rowUrl(kind, row.Id)} target="_blank" rel="noreferrer"
                           className="h-7 px-2.5 flex items-center rounded text-[11px] font-semibold text-slate-500 hover:text-slate-800 hover:bg-white border border-transparent hover:border-slate-200">
                           Open row
                         </a>
@@ -407,11 +416,11 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
                           <>
                             <button onClick={() => setDialog({ group: g, mode: 'log' })}
                               className="h-7 px-2.5 rounded border border-slate-300 bg-white text-[11px] font-bold text-slate-700 hover:bg-slate-100">
-                              Log to STR
+                              Log to {kind.id}
                             </button>
                             <button onClick={() => setDialog({ group: g, mode: 'close' })}
                               className="h-7 px-2.5 rounded bg-slate-900 text-[11px] font-bold text-white hover:bg-slate-800">
-                              Close STR
+                              Close {kind.id}
                             </button>
                           </>
                         )}
@@ -421,16 +430,16 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
                   <div className="px-3 pb-3 space-y-2">
                     {shown.map(t => renderTask(t, true))}
                     {shown.length === 0 && (
-                      <div className="px-2 text-xs text-slate-400">All tasks of this STR are complete.</div>
+                      <div className="px-2 text-xs text-slate-400">All tasks of this {kind.id} are complete.</div>
                     )}
-                    {renderHistory(`str:${g.ref.key}`, done, true)}
+                    {renderHistory(`work:${g.ref.key}`, done, true)}
                   </div>
                 </div>
               )
             })}
           </div>
         </section>
-      )}
+      ))}
 
       {/* Everything else, by bucket */}
       {others.map(b => {
@@ -449,7 +458,7 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
         )
       })}
 
-      {data && (searching ? groups.length === 0 && others.length === 0 : !data.tasks.some(inMain)) && (
+      {data && (searching ? groupCount === 0 && others.length === 0 : !data.tasks.some(inMain)) && (
         <div className="text-center text-sm text-slate-400 mt-16">
           {searching ? 'No task matches the filter.' : 'No open tasks. Nice.'}
         </div>
@@ -472,15 +481,16 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
       )}
 
       {dialog?.group.row && (
-        <StrDialog
+        <WorkLogDialog
           flowUrl={flowUrl}
+          kind={dialog.group.kind}
           mode={dialog.mode}
           row={dialog.group.row}
           tasks={dialog.group.tasks}
           loadDetails={loadDetails}
-          reloadRow={() => reloadStr(dialog.group.ref)}
+          reloadRow={() => reloadRow(dialog.group.ref)}
           onClose={() => setDialog(null)}
-          onSaved={async () => { await reloadStr(dialog.group.ref).catch(() => undefined) }}
+          onSaved={async () => { await reloadRow(dialog.group.ref).catch(() => undefined) }}
         />
       )}
     </div>
