@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import type { AppConfig, AccentColor } from '../types'
-import { ACCENT_META, FAVICON_PREFIX, getIconCandidates } from '../constants'
+import { ACCENT_META, BUILTIN_ICONS, FAVICON_PREFIX, getIconCandidates } from '../constants'
 import { Icon } from './Icon'
 import { storageGet, storageRemove, storageSet } from '../safeStorage'
 
@@ -71,6 +71,14 @@ const AppIcon = ({ url, appName, accent }: { url: string; appName: string; accen
   )
 }
 
+// ─── Shipped icon for built-in apps ───────────────────────────────────────────
+
+const BuiltinIcon = ({ src, appName }: { src: string; appName: string }) => (
+  <div className="w-[72px] h-[72px] rounded-[16px] overflow-hidden shrink-0 shadow-sm">
+    <img src={src} className="w-full h-full" alt={appName} draggable={false} />
+  </div>
+)
+
 // ─── Background re-fetch on launch ───────────────────────────────────────────
 // Re-probes all candidates so localStorage stays up to date for next visit.
 
@@ -99,9 +107,10 @@ interface AppTileProps {
 
 export const AppTile = ({ app, onClick, onManualOpen, animClass = 'animate-enter' }: AppTileProps) => {
   const meta = ACCENT_META[app.accent]
+  const builtinIcon = BUILTIN_ICONS[app.id]
 
   const handleClick = () => {
-    if (app.url) refetchIcon(app.url)
+    if (app.url && !builtinIcon) refetchIcon(app.url)
     onClick(app)
   }
 
@@ -115,7 +124,9 @@ export const AppTile = ({ app, onClick, onManualOpen, animClass = 'animate-enter
 
       {/* Icon area */}
       <div className="flex items-center justify-center h-[112px]">
-        <AppIcon url={app.url} appName={app.name} accent={app.accent} />
+        {builtinIcon
+          ? <BuiltinIcon src={builtinIcon} appName={app.name} />
+          : <AppIcon url={app.url} appName={app.name} accent={app.accent} />}
       </div>
 
       {/* Name + description */}

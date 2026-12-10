@@ -53,7 +53,7 @@ export const DEFAULT_APPS: AppConfig[] = [
     name: 'RCM Studio',
     url: 'https://rcm.moalaamri23.workers.dev',
     description: 'SAE JA1011 RCM Decision Engine',
-    accent: 'purple',
+    accent: 'amber',
   },
 ]
 
@@ -78,6 +78,18 @@ export const ACCENT_META: Record<AccentColor, AccentMeta> = {
   red: { bar: '#ef4444', glowClass: '', letterBg: 'bg-red-100', letterText: 'text-red-600', swatch: 'bg-red-500', label: 'Red' },
   purple: { bar: '#a855f7', glowClass: '', letterBg: 'bg-purple-100', letterText: 'text-purple-600', swatch: 'bg-purple-500', label: 'Purple' },
   slate: { bar: '#64748b', glowClass: '', letterBg: 'bg-slate-100', letterText: 'text-slate-600', swatch: 'bg-slate-500', label: 'Slate' },
+}
+
+/**
+ * Icons the shell ships for its built-in apps (public/app-icons/*.svg). One family:
+ * tinted-slate squircle, off-white glyph, one muted accent. A tile with an entry here
+ * shows it directly and never probes the app's own favicon.
+ */
+export const BUILTIN_ICONS: Record<string, string> = {
+  'fmeca-studio': 'app-icons/fmeca-studio.svg',
+  'sap-auditor': 'app-icons/sap-auditor.svg',
+  'pro-ods-simulator': 'app-icons/pro-ods-simulator.svg',
+  'rcm-studio': 'app-icons/rcm-studio.svg',
 }
 
 /** Priority-ordered icon URL candidates for a given app base URL */
