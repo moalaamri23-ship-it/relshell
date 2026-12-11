@@ -447,6 +447,14 @@ export const isCreateFieldVisible = (kind: WorkKind, schema: WorkSchema, f: Work
   !HIDDEN_COLS_RE.test(f.name) &&
   !(LEGACY_COLS[kind.id] ?? []).includes(f.name)
 
+/** Hidden evaluation columns whose SharePoint defaults are still applied on create. */
+export const isHiddenDefaultField = (kind: WorkKind, schema: WorkSchema, f: WorkField) =>
+  f.name !== kind.cols.key &&
+  f.name !== schema.person &&
+  !(LEGACY_COLS[kind.id] ?? []).includes(f.name) &&
+  HIDDEN_COLS_RE.test(f.name) &&
+  !/^teamsConversationMetadata/i.test(f.name)
+
 /** SharePoint directory search & site-user resolution (router v1.14). */
 export interface DirectoryUser {
   key: string

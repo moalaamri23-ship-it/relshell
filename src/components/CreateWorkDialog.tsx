@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { fmtHours, hoursOf, today, type PlannerData, type PlannerTask, type TaskDetails } from '../planner'
 import {
-  createWorkRow, draftCreateFields, fetchWorkSchema, isCreateFieldVisible, isSupervisorField,
+  createWorkRow, draftCreateFields, fetchWorkSchema, isCreateFieldVisible, isHiddenDefaultField, isSupervisorField,
   resolveInSeatSupervisor, withStatusLine, FORM_TYPES, PLACEHOLDER, TEXT_TYPES, USER_TYPES,
   type NewField, type SiteUser, type WorkField, type WorkKind, type WorkSchema,
 } from '../workLogs'
@@ -40,6 +40,47 @@ const cleanTextDefault = (d?: string | null) => {
   const s = (d ?? '').trim()
   if (!s || /^\[today\]$/i.test(s) || /^enter\s+/i.test(s)) return ''
   return s
+}
+
+const parseNumberDefault = (d?: string | null) => {
+  const s = (d ?? '').trim()
+  return s !== '' && isFinite(Number(s)) ? s : ''
+}
+
+const parseDateDefault = (d?: string | null) => {
+  const s = (d ?? '').trim()
+  if (!s) return ''
+  return /^\[today\]$/i.test(s) ? today() : toDateInput(s)
+}
+
+const parseMultiChoiceDefault = (f: WorkField) => {
+  const s = (f.default ?? '').trim()
+  if (!s) return []
+  const parts = s.includes(';#') ? s.split(';#').filter(Boolean) : [s]
+  return parts.filter(ch => f.choices.includes(ch))
+}
+
+/** SharePoint default value formatted for `work_create`, or undefined when none. */
+const hiddenDefaultValue = (f: WorkField): unknown => {
+  if (f.type === 'Choice') return f.default && f.choices.includes(f.default) ? f.default : undefined
+  if (f.type === 'MultiChoice') {
+    const picked = parseMultiChoiceDefault(f)
+    return picked.length ? picked : undefined
+  }
+  if (f.type === 'Number' || f.type === 'Currency') {
+    const n = parseNumberDefault(f.default)
+    return n ? Number(n) : undefined
+  }
+  if (f.type === 'Boolean') {
+    const b = (f.default ?? '').trim()
+    return /^(1|true)$/i.test(b) ? true : /^(0|false)$/i.test(b) ? false : undefined
+  }
+  if (TEXT_TYPES.includes(f.type)) return cleanTextDefault(f.default) || undefined
+  if (f.type === 'DateTime') {
+    const dt = parseDateDefault(f.default)
+    return dt ? new Date(`${dt}T12:00:00`).toISOString() : undefined
+  }
+  return undefined
 }
 
 /**
@@ -117,19 +158,23 @@ export const CreateWorkDialog = ({ flowUrl, kind, task, data, loadDetails, onClo
         const mv: MultiValues = {}
         const hours = hoursOf(d).hours
         for (const f of visible) {
-          if (f.name === c.subject) v[f.name] = task?.title ?? ''
+          if (f.name === c.subject) v[f.name] = task?.title ?? cleanTextDefault(f.default)
           else if (f.name === c.status) {
             v[f.name] = f.default && f.choices.includes(f.default) ? f.default
               : kind.startStatuses.find(x => f.choices.includes(x)) ?? kind.openStatuses.find(x => f.choices.includes(x)) ?? f.choices[0] ?? ''
-          } else if (f.name === c.hours) v[f.name] = hours !== undefined ? fmtHours(hours) : '0'
-          else if (f.type === 'DateTime') {
-            v[f.name] = /start/i.test(f.name) ? toDateInput(task?.startDateTime) || today()
-              : /deadline|due|target/i.test(f.name) ? toDateInput(task?.dueDateTime) || (f.required ? today() : '')
-              : f.required ? today() : ''
-          } else if (f.type === 'Boolean') v[f.name] = f.default === '1' ? '1' : '0'
+          } else if (f.name === c.hours) {
+            const def = parseNumberDefault(f.default)
+            v[f.name] = hours !== undefined && hours > 0 ? fmtHours(hours) : (def || '0')
+          } else if (f.type === 'DateTime') {
+            const def = parseDateDefault(f.default)
+            v[f.name] = /start/i.test(f.name) ? toDateInput(task?.startDateTime) || def || today()
+              : /deadline|due|target/i.test(f.name) ? toDateInput(task?.dueDateTime) || def || (f.required ? today() : '')
+              : def || (f.required ? today() : '')
+          } else if (f.type === 'Boolean') v[f.name] = /^(1|true)$/i.test((f.default ?? '').trim()) ? '1' : '0'
           else if (f.type === 'Choice' && f.default && f.choices.includes(f.default)) v[f.name] = f.default
-          else if (f.type === 'MultiChoice') mv[f.name] = f.default && f.choices.includes(f.default) ? [f.default] : []
-          else if (f.type === 'Text') v[f.name] = cleanTextDefault(f.default)
+          else if (f.type === 'MultiChoice') mv[f.name] = parseMultiChoiceDefault(f)
+          else if (TEXT_TYPES.includes(f.type)) v[f.name] = cleanTextDefault(f.default)
+          else if (f.type === 'Number' || f.type === 'Currency') v[f.name] = parseNumberDefault(f.default)
           else v[f.name] = ''
         }
         setSchema(s)
@@ -211,7 +256,8 @@ export const CreateWorkDialog = ({ flowUrl, kind, task, data, loadDetails, onClo
         if (raw) fields.push({ name: f.name, value: new Date(`${raw}T12:00:00`).toISOString(), title: f.title, shown: raw })
         else if (f.required) missing.push(f.title)
       } else if (f.type === 'Number' || f.type === 'Currency') {
-        const n = raw === '' ? (f.required ? 0 : NaN) : Number(raw.replace(',', '.'))
+        const def = parseNumberDefault(f.default)
+        const n = raw === '' ? (f.required ? (def ? Number(def) : 0) : NaN) : Number(raw.replace(',', '.'))
         if (raw !== '' && !isFinite(n)) missing.push(`${f.title} (a number)`)
         else if (isFinite(n)) fields.push({ name: f.name, value: n, title: f.title, shown: String(n) })
       } else if (f.type === 'Boolean') {
@@ -221,6 +267,18 @@ export const CreateWorkDialog = ({ flowUrl, kind, task, data, loadDetails, onClo
     return { fields, missing }
   }, [form, values, multi, users, c.summary, kind.statusLine])
 
+  /** Hidden evaluation columns (BT/JT levels) keep their SharePoint list defaults. */
+  const hiddenDefaults = useMemo<NewField[]>(() => {
+    if (!schema) return []
+    const list: NewField[] = []
+    for (const f of schema.fields) {
+      if (!isHiddenDefaultField(kind, schema, f)) continue
+      const value = hiddenDefaultValue(f)
+      if (value !== undefined) list.push({ name: f.name, value })
+    }
+    return list
+  }, [schema, kind])
+
   const hoursNow = Number((values[c.hours] ?? '').replace(',', '.'))
   const hoursOver = kind.hoursMax !== undefined && isFinite(hoursNow) && hoursNow > kind.hoursMax
 
@@ -228,7 +286,8 @@ export const CreateWorkDialog = ({ flowUrl, kind, task, data, loadDetails, onClo
     setBusy('save')
     setError('')
     try {
-      const r = await createWorkRow(flowUrl, kind, out.fields.map(({ name, value }) => ({ name, value })))
+      const payload = [...out.fields.map(({ name, value }) => ({ name, value })), ...hiddenDefaults]
+      const r = await createWorkRow(flowUrl, kind, payload)
       if (!r?.Id) throw new Error('SharePoint did not return the new row.')
       onCreated(r.Id, { title: (values[c.subject] ?? '').trim(), placement: place ?? undefined })
       onClose()
@@ -278,7 +337,7 @@ export const CreateWorkDialog = ({ flowUrl, kind, task, data, loadDetails, onClo
       )
     }
     if (f.type === 'DateTime') return <input type="date" value={v} onChange={e => set(f.name, e.target.value)} className={`${cls} h-8 w-44`} />
-    if (f.type === 'Number' || f.type === 'Currency') return <input value={v} onChange={e => set(f.name, e.target.value)} inputMode="decimal" placeholder="0" className={`${cls} h-8 w-32`} />
+    if (f.type === 'Number' || f.type === 'Currency') return <input value={v} onChange={e => set(f.name, e.target.value)} inputMode="decimal" placeholder={parseNumberDefault(f.default) || '0'} className={`${cls} h-8 w-32`} />
     if (f.type === 'Boolean') return <input type="checkbox" checked={v === '1'} onChange={e => set(f.name, e.target.checked ? '1' : '0')} className="mt-1" />
     return <input value={v} onChange={e => set(f.name, e.target.value)} maxLength={f.maxLength ?? undefined} placeholder={f.required ? PLACEHOLDER : undefined} className={`${cls} h-8`} />
   }

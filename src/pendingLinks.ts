@@ -20,7 +20,7 @@ const KEY = 'reliability-hub-pending-links'
 
 /** How often the row is read while waiting, and how long before the card says to check SharePoint. */
 export const POLL_MS = 5000
-export const WAIT_MS = 3 * 60 * 1000
+export const WAIT_MS = 5 * 60 * 1000
 
 export const loadPendingLinks = (): Map<string, PendingLink> => {
   try {

@@ -129,6 +129,10 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
       setData(d)
       const refs = new Map<string, WorkRef>()
       for (const t of d.tasks) { const r = refFromTitle(t.title); if (r) refs.set(r.key, r) }
+      for (const p of pendingWorkRef.current.values()) {
+        const r = p.key ? refFromKey(KIND[p.kind], p.key) : null
+        if (r) refs.set(r.key, r)
+      }
       let rows = works
       if (refs.size) {
         const got = await fetchWorkRows(flowUrl, [...refs.values()])
