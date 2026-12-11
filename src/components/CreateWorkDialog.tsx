@@ -95,8 +95,10 @@ const hiddenDefaultValue = (f: WorkField): unknown => {
 export const CreateWorkDialog = ({ flowUrl, kind, task, data, loadDetails, onClose, onCreated }: Props) => {
   // From the top bar the first task is made by the list's workflow; the bucket and
   // labels picked here go on it once it shows (TR: its own bucket and team label).
+  // The label starts empty: the engineer picks it (FIR: Mechanical Corrective or Routine
+  // Vibration, which also sets the bucket). TR: label only, the workflow makes the bucket.
   const [place, setPlace] = useState<Placement | null>(() =>
-    !task && data && kind.id !== 'TR' ? placementFor(data, kind.id, null, []) : null)
+    !task && data ? { bucketId: kind.id === 'TR' ? '' : placementFor(data, kind.id, null, []).bucketId, categories: [] } : null)
   const [schema, setSchema] = useState<WorkSchema | null>(null)
   const [details, setDetails] = useState<TaskDetails | null>(null)
   const [values, setValues] = useState<Values>({})
@@ -264,8 +266,10 @@ export const CreateWorkDialog = ({ flowUrl, kind, task, data, loadDetails, onClo
         fields.push({ name: f.name, value: raw === '1', title: f.title, shown: raw === '1' ? 'Yes' : 'No' })
       }
     }
+    if (place && !place.categories.length) missing.push('First task label')
+    if (place && kind.id !== 'TR' && !place.bucketId) missing.push('First task bucket')
     return { fields, missing }
-  }, [form, values, multi, users, c.summary, kind.statusLine])
+  }, [form, values, multi, users, c.summary, kind.statusLine, place, kind.id])
 
   /** Hidden evaluation columns (BT/JT levels) keep their SharePoint list defaults. */
   const hiddenDefaults = useMemo<NewField[]>(() => {
@@ -394,7 +398,8 @@ export const CreateWorkDialog = ({ flowUrl, kind, task, data, loadDetails, onClo
               {place && data && (
                 <div className="rounded-lg border border-slate-200 bg-slate-50/60 px-3 py-3">
                   <div className="text-xs font-bold text-slate-700 mb-2">First Planner task <span className="font-normal text-slate-400">· made by the workflow, then moved here</span></div>
-                  <PlacementFields data={data} kind={kind.id} value={place} onChange={setPlace} />
+                  <PlacementFields data={data} kind={kind.id} value={place} onChange={setPlace} labelRequired
+                    bucketNote={kind.id === 'TR' ? 'The TR workflow makes the bucket (TR id + title) with the first task.' : undefined} />
                 </div>
               )}
 

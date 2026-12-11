@@ -202,6 +202,27 @@ active plan (Management Platform 2026, TPR team) through router task `planner` (
   + Administrative; TR → the bucket whose name carries the TR id; FIR → "Field Inspection Reports" ↔ Mechanical
   Corrective Maintenance / "Vibration Condition Monitoring" ↔ Routine Vibration Monitoring (paired: picking one sets
   the other). Labels match plan slot names, so a renamed slot just drops out of the defaults.
+- **View: List / Board** (`ViewCapsule.tsx`, `src/boardView.ts`): a **View** button beside Filter opens the same
+  morphing strip: Layout (List / Board) and Group by (Bucket, Work item, Status, Due date, Label); picking a grouping
+  switches to the board. Kept on this device (`localStorage["reliability-hub-board-view"]`). The board shows the same
+  filtered tasks as the list, one 300 px column per group, cards rendered by the list's `renderTask` (all actions
+  work), completed tasks in each column's Task history fold (Status: a Done column). Not grouped by work item, a card
+  carries a tag `<id> · status · title`; clicking it switches to Work item and brings that column in. **The opened
+  card keeps its place on screen** when the layout or grouping changes (`changeView` measures `[data-task-id]` before,
+  a layout effect scrolls the board sideways and the page vertically after; end spacers let the first / last column
+  still line up; a card hidden by a filter shows a note). Hovering the board's left / right edge scrolls it. View
+  only: no drag between columns.
+- **Column "+" adds a task** (`AddTaskDialog.tsx` with `choices` + `lock`): every task belongs to a work item, so the
+  modal asks for one (`workChoices`: a bucket offers items with tasks there, then its kind — Swift → STR, Field
+  Inspection / Vibration → FIR, Administrative → ADN, a TR bucket → that TR plus STR/ADN; a label offers its kind;
+  other columns any open item). The column locks what it groups by: bucket (FIR buckets also their paired label),
+  label (FIR labels also their bucket), due date (exact for Today / Tomorrow / No due date, a range for This week /
+  Next week / Later), progress (Not started / In progress, written with `task_update` after `task_create`). Labels
+  start empty and are required; Status columns also require start and due. No "+" on Done, Overdue, No work item,
+  No label, No bucket or closed rows. A work item group's own "+ Task" keeps its defaults (one choice, no lock).
+- **Top-bar + STR / ADN / FIR / TR**: the first task's label starts empty and is required (FIR: Mechanical
+  Corrective or Routine Vibration, which also sets the bucket). TR: label only; the TR workflow makes the bucket, and
+  the picked label replaces the workflow's on its first task.
 - **Update X** / **Close X** (`WorkLogDialog.tsx`, on already-linked open rows): pick tasks + notes → AI draft (router `chat`, tier
   `strong`, no tools; task hours go into the prompt) → editable → old/new preview → Apply. Nothing is written
   without Apply. Update offers only the list's open statuses and moves Backlog/Received rows to the working status;

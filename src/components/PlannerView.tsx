@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ViewCapsule } from './ViewCapsule'
+import { boardColumns, loadView, saveView, workChoices, GROUP_BY, type BoardColumn, type BoardGroup, type ColumnLock, type ViewPrefs } from '../boardView'
 import { WorkLogDialog } from './WorkLogDialog'
 import { CreateWorkDialog } from './CreateWorkDialog'
 import { AddTaskDialog } from './AddTaskDialog'
@@ -91,7 +93,43 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
   const [creating, setCreating] = useState<{ task?: PlannerTask; kind: WorkKind } | null>(null)
   // Work items added from the top bar, until their first task arrives; and "+ Task" on a group.
   const [pendingWork, setPendingWork] = useState<Map<string, PendingWork>>(loadPendingWork)
-  const [addingTask, setAddingTask] = useState<WorkGroup | null>(null)
+  // "+ Task": on a work item group (one choice) or a board column (pick the work item; the column locks the rest).
+  const [addingTask, setAddingTask] = useState<{ key: string; choices: BoardGroup[]; lock?: ColumnLock; columnTitle?: string } | null>(null)
+  // List or Board, and what the board's columns are (this device).
+  const [view, setViewState] = useState<ViewPrefs>(loadView)
+  const [viewOpen, setViewOpen] = useState(false)
+  const boardRef = useRef<HTMLDivElement>(null)
+  // Spacers at the board's ends, so a card in the first or last column can still keep its place.
+  const padLeft = useRef<HTMLDivElement>(null)
+  const padRight = useRef<HTMLDivElement>(null)
+  // Hovering the board's left / right edge scrolls it sideways.
+  const [edge, setEdge] = useState({ left: false, right: false })
+  const edgeRaf = useRef<number | null>(null)
+  const measureEdges = () => {
+    const b = boardRef.current
+    if (!b) return
+    const left = b.scrollLeft > 2
+    const right = b.scrollLeft + b.clientWidth < b.scrollWidth - 2
+    setEdge(cur => (cur.left === left && cur.right === right ? cur : { left, right }))
+  }
+  const stopEdge = () => { if (edgeRaf.current !== null) { cancelAnimationFrame(edgeRaf.current); edgeRaf.current = null } }
+  const startEdge = (dir: -1 | 1) => {
+    stopEdge()
+    const step = () => {
+      const b = boardRef.current
+      if (!b) return
+      b.scrollLeft += dir * 12
+      measureEdges()
+      const end = dir < 0 ? b.scrollLeft <= 0 : b.scrollLeft + b.clientWidth >= b.scrollWidth
+      edgeRaf.current = end ? null : requestAnimationFrame(step)
+    }
+    edgeRaf.current = requestAnimationFrame(step)
+  }
+  useEffect(() => stopEdge, [])
+  // The opened card keeps its place on screen when the view changes.
+  const anchor = useRef<{ id: string; left: number; top: number } | null>(null)
+  const colAnchor = useRef<string | null>(null)
+  const [anchorLost, setAnchorLost] = useState(false)
   const lastTaskPoll = useRef(0)
   const resolving = useRef(new Set<string>())
   // Tasks made with "+ Task" this session: never taken for a workflow's first task.
@@ -197,6 +235,52 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
     if (got.length) saveDetailsCache(next)
     return next
   }
+
+  const changeView = (next: Partial<ViewPrefs>, column?: string) => {
+    const el = expanded ? document.querySelector<HTMLElement>(`[data-task-id="${expanded}"]`) : null
+    if (el && !column) {
+      const r = el.getBoundingClientRect()
+      anchor.current = { id: expanded!, left: r.left, top: r.top }
+    }
+    colAnchor.current = column ?? null
+    setAnchorLost(false)
+    setViewState(cur => { const v = { ...cur, ...next }; saveView(v); return v })
+  }
+
+  // After a view change: put the opened card back where it was on screen (or bring a column in).
+  useLayoutEffect(() => {
+    const col = colAnchor.current
+    colAnchor.current = null
+    if (col) {
+      document.querySelector<HTMLElement>(`[data-col-id="${col}"]`)?.scrollIntoView({ inline: 'center', block: 'nearest' })
+      return
+    }
+    const a = anchor.current
+    anchor.current = null
+    if (!a) return
+    const el = document.querySelector<HTMLElement>(`[data-task-id="${a.id}"]`)
+    if (!el) { setAnchorLost(true); return }
+    const board = boardRef.current
+    if (view.layout === 'board' && board) {
+      if (padLeft.current) padLeft.current.style.width = '0px'
+      if (padRight.current) padRight.current.style.width = '0px'
+      board.scrollLeft += el.getBoundingClientRect().left - a.left
+      const left = el.getBoundingClientRect().left - a.left
+      if (left < -1 && padLeft.current) {
+        // Already at the start: grow the left spacer to push the column right.
+        padLeft.current.style.width = `${-left}px`
+        board.scrollLeft = 0
+      } else if (left > 1 && padRight.current) {
+        padRight.current.style.width = `${left}px`
+        board.scrollLeft += left
+      }
+    }
+    const dy = el.getBoundingClientRect().top - a.top
+    let sc: HTMLElement | null = el.parentElement
+    while (sc && !(sc.scrollHeight > sc.clientHeight && /(auto|scroll)/.test(getComputedStyle(sc).overflowY))) sc = sc.parentElement
+    if (sc) sc.scrollTop += dy
+    else window.scrollBy(0, dy)
+  }, [view])
 
   const toggleTask = (id: string) => {
     setExpanded(cur => (cur === id ? null : id))
@@ -345,7 +429,9 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
       resolving.current.add(pendingWorkKey(p))
       ;(async () => {
         const first = mine[0]
-        const patch = p.kind !== 'TR' && p.bucketId ? placementPatch(first, { bucketId: p.bucketId, categories: p.categories ?? [] }) : null
+        // TR: only the label (the workflow made the bucket); the others: bucket and labels.
+        const patch = p.bucketId || p.categories?.length
+          ? placementPatch(first, { bucketId: p.kind === 'TR' ? '' : p.bucketId ?? '', categories: p.categories ?? [] }) : null
         if (patch) {
           try {
             await updateTask(flowUrl, first.id, patch)
@@ -478,6 +564,16 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
 
   const openCount = (data?.tasks ?? []).filter(t => !isDone(t)).length
 
+  useEffect(() => { measureEdges() }, [view, data]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Board: the same filtered tasks, in columns.
+  const columns = useMemo<BoardColumn[]>(() => {
+    if (!data || view.layout !== 'board') return []
+    const groups: BoardGroup[] = sections.flatMap(x => x.groups).map(g => ({ ref: g.ref, kind: g.kind, row: g.row, tasks: g.matchedTasks }))
+    const tasks = [...groups.flatMap(g => g.tasks), ...others.flatMap(b => b.tasks)]
+    return boardColumns({ groupBy: view.groupBy, data, tasks, groups, inMain, filtering: isFiltering, byDue, byCompleted })
+  }, [data, view, sections, others, isFiltering, pending]) // eslint-disable-line react-hooks/exhaustive-deps
+
   if (!hasUrl) {
     return (
       <div className="max-w-md mx-auto mt-24 text-center animate-enter">
@@ -490,7 +586,7 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
     )
   }
 
-  const renderTask = (t: PlannerTask, inGroup: boolean) => {
+  const renderTask = (t: PlannerTask, inGroup: boolean, opts?: { tag?: boolean; colKey?: string }) => {
     const labels = taskLabels(t, data?.categories ?? {})
     const done = isDone(t)
     const overdue = !done && t.dueDateTime && new Date(t.dueDateTime) < new Date(new Date().toDateString())
@@ -510,7 +606,8 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
     const linkStale = link ? isStale(link) : false
     const toolLinks = linksForTask(t.id)
     return (
-      <div key={t.id} className={`group relative rounded-lg border bg-white ${open ? 'border-slate-300 shadow-sm' : 'border-slate-200'} transition`}>
+      <div key={opts?.colKey ? `${opts.colKey}:${t.id}` : t.id} data-task-id={t.id}
+        className={`group relative rounded-lg border bg-white ${open ? 'border-slate-300 shadow-sm' : 'border-slate-200'} ${open && view.layout === 'board' ? 'ring-2 ring-blue-200' : ''} transition`}>
         <StickyNotes taskId={t.id} notes={notes} onChange={() => setNotesRev(v => v + 1)} />
         <div role="button" tabIndex={0} onClick={() => toggleTask(t.id)}
           onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleTask(t.id) } }}
@@ -524,6 +621,21 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
             <svg className={`w-2.5 h-2.5 ${shownDone ? 'text-white' : 'text-emerald-500 opacity-0 group-hover/check:opacity-100'}`} viewBox="0 0 12 12" fill="none"><path d="M2.5 6.5l2.5 2.5 4.5-5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
           </button>
           <div className="min-w-0 flex-1">
+            {opts?.tag && (() => {
+              const ref = refFromTitle(t.title)
+              if (!ref) return null
+              const row = works.get(ref.key)
+              const kind = KIND[ref.kind]
+              return (
+                <button type="button" onClick={e => { e.stopPropagation(); changeView({ layout: 'board', groupBy: 'work' }, `work:${ref.key}`) }}
+                  title={`Show ${row?.key ?? ref.label} in the Work item board`}
+                  className="mb-1 max-w-full flex items-center gap-1.5 text-[10px] text-slate-500 hover:text-slate-900">
+                  <span className="font-mono font-bold text-slate-700 shrink-0">{row?.key ?? ref.label}</span>
+                  {row?.status && <span className={`px-1.5 rounded-full border font-bold shrink-0 ${statusStyle(kind, row.status)}`}>{row.status}</span>}
+                  {row?.title && <span className="truncate">{row.title}</span>}
+                </button>
+              )
+            })()}
             <div className={`text-sm ${shownDone ? 'line-through text-slate-400' : 'text-slate-800'}`}>
               {inGroup ? titleWithoutRef(t.title) : t.title}
             </div>
@@ -652,9 +764,9 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
   }
 
   /** The quiet "Task history (n)" fold at the foot of a group. */
-  const renderHistory = (key: string, done: PlannerTask[], inGroup: boolean) => {
+  const renderHistory = (key: string, done: PlannerTask[], inGroup: boolean, opts?: { tag?: boolean; colKey?: string }) => {
     if (!done.length) return null
-    const isOpen = historyOpen.has(key) || revealCompleted
+    const isOpen = historyOpen.has(key) || revealCompleted || (!!expanded && done.some(t => t.id === expanded))
     return (
       <div className="pt-1">
         <button type="button"
@@ -665,15 +777,77 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
           </svg>
           Task history ({done.length})
         </button>
-        {isOpen && <div className="mt-1 space-y-2 opacity-80">{done.map(t => renderTask(t, inGroup))}</div>}
+        {isOpen && <div className="mt-1 space-y-2 opacity-80">{done.map(t => renderTask(t, opts ? !!refFromTitle(t.title) : inGroup, opts))}</div>}
       </div>
     )
   }
 
+  /** One board column: header (+ adds a task), its cards, its Task history. */
+  const renderColumn = (c: BoardColumn) => {
+    const tag = view.groupBy !== 'work'
+    const add = c.add
+    const w = c.work
+    return (
+      <div key={c.id} data-col-id={c.id}
+        className={`w-[300px] shrink-0 flex flex-col rounded-xl border ${c.tone === 'red' ? 'border-red-200 bg-red-50/40' : 'border-slate-200 bg-slate-50/70'}`}>
+        <div className="px-3 pt-3 pb-2 flex items-start gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className={`text-xs font-bold truncate ${w ? 'font-mono text-slate-900' : c.tone === 'red' ? 'text-red-700' : c.tone === 'muted' ? 'text-slate-500' : 'text-slate-800'}`} title={c.title}>{c.title}</span>
+              <span className="text-[10px] font-semibold text-slate-400 tabular-nums shrink-0">{c.open.length}</span>
+              {w?.row?.status && <span className={`px-1.5 rounded-full border text-[10px] font-bold shrink-0 ${statusStyle(w.kind, w.row.status)}`}>{w.row.status}</span>}
+            </div>
+            {c.sub && <div className="text-[11px] text-slate-500 truncate mt-0.5" title={c.sub}>{c.sub}</div>}
+          </div>
+          {add && data && (
+            <button type="button" title={`Add a task to ${c.title}`} aria-label={`Add a task to ${c.title}`}
+              onClick={() => {
+                const choices = workChoices(add, data, allGroups)
+                setAddingTask({ key: c.id, choices, lock: add, columnTitle: c.title })
+              }}
+              className="w-7 h-7 shrink-0 rounded-full border border-slate-200 bg-white text-slate-500 hover:text-slate-900 hover:border-slate-300 flex items-center justify-center text-base leading-none">
+              +
+            </button>
+          )}
+        </div>
+        <div className="px-2 pb-2 space-y-2">
+          {c.open.map(t => renderTask(t, !!refFromTitle(t.title), { tag, colKey: c.id }))}
+          {c.open.length === 0 && c.done.length === 0 && <div className="px-2 py-3 text-[11px] text-slate-400">No tasks</div>}
+          {renderHistory(`col:${c.id}`, c.done, true, { tag, colKey: c.id })}
+        </div>
+      </div>
+    )
+  }
+
+  const edgeZone = (dir: -1 | 1) => (
+    <div aria-hidden onMouseEnter={() => startEdge(dir)} onMouseLeave={stopEdge}
+      className={`absolute top-0 bottom-4 ${dir < 0 ? '-left-6' : '-right-6'} w-10 z-10 flex items-center justify-center cursor-pointer
+        text-slate-400 hover:text-slate-700 transition-opacity ${(dir < 0 ? edge.left : edge.right) ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}>
+      <span className="w-7 h-7 rounded-full bg-white/90 border border-slate-200 shadow-sm flex items-center justify-center text-sm">{dir < 0 ? '‹' : '›'}</span>
+    </div>
+  )
+
+  const renderBoard = () => (
+    <div className="relative">
+      {edgeZone(-1)}
+      {edgeZone(1)}
+      <div ref={boardRef} onScroll={measureEdges} className="flex items-start gap-3 overflow-x-auto pb-4 -mx-6 px-6 scroll-thin">
+        <div ref={padLeft} className="shrink-0 -ml-3" style={{ width: 0 }} aria-hidden />
+        {columns.map(renderColumn)}
+        <div ref={padRight} className="shrink-0 -ml-3" style={{ width: 0 }} aria-hidden />
+        {columns.length === 0 && (
+          <div className="w-full text-center text-sm text-slate-400 mt-16">
+            {isFiltering ? 'No task matches the active filters.' : 'No tasks.'}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+
   const editTask = editing ? data?.tasks.find(t => t.id === editing) : undefined
 
   return (
-    <div className="w-full max-w-4xl mx-auto px-6 pb-12">
+    <div className={`w-full ${view.layout === 'board' ? 'max-w-none' : 'max-w-4xl'} mx-auto px-6 pb-12`}>
       {/* Toolbar */}
       <div className={`flex flex-wrap items-center gap-3 ${filterOpen || filterCount > 0 ? 'mb-3' : 'mb-5'}`}>
         <div>
@@ -708,7 +882,7 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
         <button type="button"
           onClick={() => {
             if (filterOpen) { setFilterOpen(false) }
-            else { setFilterCategory(null); setFilterOpen(true) }
+            else { setFilterCategory(null); setFilterOpen(true); setViewOpen(false) }
           }}
           aria-expanded={filterOpen}
           title="Filter work items and tasks"
@@ -728,6 +902,22 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
               filterOpen ? 'bg-blue-500 text-white' : 'bg-blue-600 text-white'
             }`}>{filterCount}</span>
           )}
+        </button>
+        <button type="button"
+          onClick={() => { setViewOpen(o => !o); setFilterOpen(false) }}
+          aria-expanded={viewOpen}
+          title="List or board, and how the board is grouped"
+          className={`h-8 px-3 rounded-full border text-xs font-semibold flex items-center gap-1.5 transition ${
+            viewOpen ? 'bg-slate-900 border-slate-900 text-white'
+              : view.layout === 'board' ? 'bg-white border-blue-300 text-slate-900 hover:bg-blue-50/50'
+              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+          }`}>
+          <svg className={`w-3.5 h-3.5 ${viewOpen ? 'text-white' : view.layout === 'board' ? 'text-blue-600' : 'text-slate-400'}`} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
+            {view.layout === 'board'
+              ? <><rect x="2" y="2.5" width="3.2" height="11" rx="1" /><rect x="6.4" y="2.5" width="3.2" height="7" rx="1" /><rect x="10.8" y="2.5" width="3.2" height="9" rx="1" /></>
+              : <path d="M3 4h10M3 8h10M3 12h10" strokeLinecap="round" />}
+          </svg>
+          <span>View{view.layout === 'board' ? ` · ${GROUP_BY.find(g => g.id === view.groupBy)?.name}` : ''}</span>
         </button>
         <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search…"
           className="h-8 w-40 px-3 text-sm rounded border border-slate-200 bg-white focus:outline-none focus:border-slate-400" />
@@ -755,6 +945,15 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
         bucketOptions={bucketOptions}
         taskStatusCounts={taskStatusCounts}
       />
+
+      <ViewCapsule open={viewOpen} view={view} onChange={next => changeView(next)} onClose={() => setViewOpen(false)} />
+
+      {anchorLost && (
+        <div className="mb-3 px-3 py-2 rounded border border-slate-200 bg-white text-xs text-slate-500 flex items-center gap-2">
+          <span className="flex-1">The task you opened is not in this view (a filter hides it).</span>
+          <button type="button" onClick={() => setAnchorLost(false)} className="font-bold text-slate-600 hover:text-slate-900">OK</button>
+        </div>
+      )}
 
       {error && (
         <div className="mb-4 px-4 py-3 rounded border border-red-200 bg-red-50 text-sm text-red-700">{error}</div>
@@ -785,6 +984,7 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
         )
       })}
 
+      {view.layout === 'board' && data ? renderBoard() : (<>
       {/* Work-log groups: STR, ADN, TR, FIR */}
       {sections.map(({ kind, groups }) => (
         <section key={kind.id} className="mb-8">
@@ -831,7 +1031,7 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
                     {(row || (!closed && data)) && (
                       <div className="flex items-center gap-2 shrink-0">
                         {!closed && data && (
-                          <button onClick={() => setAddingTask(g)} title={`Add a Planner task to ${g.ref.label}`}
+                          <button onClick={() => setAddingTask({ key: g.ref.key, choices: [g] })} title={`Add a Planner task to ${g.ref.label}`}
                             className="h-7 px-2.5 rounded border border-slate-300 bg-white text-[11px] font-bold text-slate-700 hover:bg-slate-100">
                             + Task
                           </button>
@@ -913,6 +1113,7 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
           )}
         </div>
       )}
+      </>)}
 
       {editTask && data && (
         <TaskEditor
@@ -1002,12 +1203,12 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
 
       {addingTask && data && (
         <AddTaskDialog
-          key={addingTask.ref.key}
+          key={addingTask.key}
           flowUrl={flowUrl}
           data={data}
-          kind={addingTask.kind}
-          workRef={addingTask.ref}
-          tasks={addingTask.tasks}
+          choices={addingTask.choices}
+          lock={addingTask.lock}
+          columnTitle={addingTask.columnTitle}
           onClose={() => setAddingTask(null)}
           onCreated={t => {
             madeHere.current.add(t.id)
