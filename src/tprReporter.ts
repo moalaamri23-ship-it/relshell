@@ -6,7 +6,8 @@ import { DEFAULT_APPS } from './constants'
  * (router `work_attach`). Contract (postMessage, origin-checked both ways):
  *
  *   reporter → shell  { tpr: 'ready' }                       listening (sent on every load)
- *   shell → reporter  { tpr: 'open', kind, key, itemId, row, tasks, engineerNotes? }
+ *   shell → reporter  { tpr: 'open', kind, key, itemId, row, tasks, engineerNotes?, analysis? }
+ *                     (analysis = the FailSense bundle kept for that key, see toolPorts / handoffStore)
  *   reporter → shell  { tpr: 'report', kind, key, itemId, fileName, libraryPath, attached, summary }
  *                     { tpr: 'cancel', kind, key }
  *
@@ -34,6 +35,8 @@ export interface ReporterOpen {
   row: object
   tasks: ReporterTask[]
   engineerNotes?: string
+  /** FailSense analysis bundle (format 'failsense.analysis'); the shell passes it through unread. */
+  analysis?: object
 }
 
 export type ReporterReply =

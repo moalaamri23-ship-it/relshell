@@ -8,6 +8,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Deployed at `relshell.moalaamri23.workers.dev` via Cloudflare Workers (GitHub integration — push to `main` triggers auto-deploy).
 
+## Git workflow
+
+- **Always commit and push finished, tested work to `main`** without asking first (user's standing instruction,
+  2026-12-11). Pushing deploys to production, so push only after the build passes and the change was checked.
+  Before pushing, `git fetch` and look at `origin/main..main` / `main..origin/main`, since other sessions commit here too.
+- Never commit secrets (the router URL in `~/.ai-router-url`, `.env`) or `.claude/` / `graphify-out/`.
+- The `ai-router` repo has no remote: commit there, never push.
+
 ## Commands
 
 ```bash
@@ -235,8 +243,15 @@ active plan (Management Platform 2026, TPR team) through router task `planner` (
   a known stage; an older `at` never replaces a newer one. Kept per project on this device
   (`localStorage["reliability-hub-tool-status"]`, `stageChip()` in toolPorts). The card chip reads
   importing data / confirm columns / analysing / N to review / ready for report / report sent / failed (tooltip:
-  FailSense's message and time). Display only: nothing is written to Planner or the lists. Still to come: the
-  FailSense → TPR Reporter hand-off (`handedOff`).
+  FailSense's message and time). Display only: nothing is written to Planner or the lists.
+- **Analysis hand-off** (FailSense → shell → TPR Reporter; `src/handoffStore.ts`): FailSense "Send to TPR Reporter"
+  posts `{cfg:'workHandoff', handoffId, workItemId, taskId?, projectId, bundle}` (~200 KB, chart PNGs as data URLs).
+  Accepted only from the FailSense origin for a workItemId + projectId linked on this device; kept in **IndexedDB**
+  (`reliability-hub` / `handoffs`, keyed by workItemId, the latest replaces). Shell replies
+  `{cfg:'workHandoffReceived', handoffId, receivedAt}` only after the save, else `{cfg:'workHandoffRejected',
+  handoffId, reason}` (not linked, incomplete, over 5 MB, storage blocked). Received is what moves FailSense to
+  `handedOff` (chip "sent to TPR"). Close X → Create report adds the stored bundle as `analysis` to `tpr:'open'`
+  (the shell never reads inside it) and says "FailSense analysis included". workItemId = the reporter's `key`.
 - Planner labels: slot names in TPR list `ActivePlan_Labels` (category9 = Swift Technical
   Response, category15 = Deferral & Waiver …), fallback copy in `planner.ts`.
 - The last answer is cached (`localStorage["reliability-hub-planner"]`) and shown while refreshing.

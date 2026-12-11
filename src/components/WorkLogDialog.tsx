@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { getHandoff } from '../handoffStore'
 import { checklistOf, fmtHours, hoursOf, isDone, today, RouterError, type PlannerTask, type TaskDetails } from '../planner'
 import { onReporterReply, openReporter, reporterAvailable } from '../tprReporter'
 import {
@@ -62,6 +63,11 @@ export const WorkLogDialog = ({ flowUrl, kind, mode, row: initialRow, tasks, loa
   const [drafted, setDrafted] = useState(false)
   const needsReport = closing && kind.report
   const [reportFile, setReportFile] = useState<string | null>(null)
+  // A FailSense analysis handed off for this row goes to TPR Reporter with the tasks.
+  const [analysisAt, setAnalysisAt] = useState<string | null>(null)
+  useEffect(() => {
+    if (initialRow.key) getHandoff(initialRow.key).then(h => setAnalysisAt(h?.receivedAt ?? null))
+  }, [initialRow.key])
   const [reportBusy, setReportBusy] = useState(false)
   const attached = !!row.attachments || !!reportFile
   const rowRef = useRef(row)
@@ -161,7 +167,7 @@ export const WorkLogDialog = ({ flowUrl, kind, mode, row: initialRow, tasks, loa
     setError('')
     try {
       const chosen = usesSummary ? tasks.filter(t => picked.has(t.id)) : tasks
-      const details = await loadDetails(chosen.map(t => t.id))
+      const [details, handoff] = await Promise.all([loadDetails(chosen.map(t => t.id)), row.key ? getHandoff(row.key) : undefined])
       openReporter({
         kind: kind.id, key: row.key ?? '', itemId: row.Id, row,
         tasks: chosen.map(t => {
@@ -176,6 +182,7 @@ export const WorkLogDialog = ({ flowUrl, kind, mode, row: initialRow, tasks, loa
           }
         }),
         engineerNotes: notes.trim() || undefined,
+        ...(handoff ? { analysis: handoff.bundle } : {}),
       })
     } catch (e) {
       setReportBusy(false)
@@ -222,6 +229,11 @@ export const WorkLogDialog = ({ flowUrl, kind, mode, row: initialRow, tasks, loa
                     ? (reportFile ? reportFile : `The ${noun} row already has an attachment.`)
                     : `Closing ${/^[AEFHILMNORSX]/.test(noun) ? 'an' : 'a'} ${noun} needs its report attached to the row. TPR Reporter builds it from the tasks${usesSummary ? ' you pick below' : ''} and attaches it.`}
                 </div>
+                {analysisAt && (
+                  <div className="text-teal-700 mt-0.5">
+                    FailSense analysis included (sent {new Date(analysisAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}).
+                  </div>
+                )}
               </div>
               <button onClick={createReport} disabled={!!busy || reportBusy || !reporterAvailable()}
                 className={`h-8 px-3 rounded text-xs font-bold shrink-0 disabled:opacity-50 ${attached ? 'border border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-100' : 'bg-slate-900 text-white hover:bg-slate-800'}`}>

@@ -1,5 +1,6 @@
 import { DEFAULT_APPS } from './constants'
 import { storageGet, storageSet } from './safeStorage'
+import { putHandoff } from './handoffStore'
 
 /**
  * Tools started from a My Work task. The engineer picks a tool on a task, fills a
@@ -20,6 +21,13 @@ import { storageGet, storageSet } from './safeStorage'
  * Stage reports (automatic, latest wins; the shell asks for them after every workRequestReady):
  *   FailSense → shell  { cfg: 'workStatus', workItemId, taskId, projectId, stage, at, message?, counts? }
  *   shell → FailSense  { cfg: 'workStatusRequest', projectId? }   no projectId = every linked project
+ *
+ * Analysis hand-off (the engineer presses "Send to TPR Reporter" in FailSense):
+ *   FailSense → shell  { cfg: 'workHandoff', handoffId, workItemId, taskId?, projectId, bundle }
+ *   shell → FailSense  { cfg: 'workHandoffReceived', handoffId, receivedAt } | { cfg: 'workHandoffRejected', handoffId, reason }
+ * The bundle is kept per work item in IndexedDB (latest replaces) and goes to TPR
+ * Reporter as `analysis` in the next tpr:'open' for that item. Only Received moves
+ * the FailSense project to stage 'handedOff'.
  *
  * Progress updates (the engineer presses "Send update to task" in FailSense):
  *   FailSense → shell  { cfg: 'workUpdate', updateId, workItemId, taskId, projectId, since?, until, summary, hours? }
@@ -135,6 +143,10 @@ export const handleToolMessage = (e: MessageEvent): boolean => {
         statusListeners.forEach(l => l())
       }
     }
+    return true
+  }
+  if (data.cfg === 'workHandoff') {
+    void receiveHandoff(data as Record<string, unknown>)
     return true
   }
   if (data.cfg === 'workUpdate') {
@@ -297,7 +309,40 @@ export const stageChip = (st?: ToolStatus): { text: string; tone: 'teal' | 'ambe
     case 'analysing': return { text: 'analysing', tone: 'teal' }
     case 'review': return { text: n ? `${n} to review` : 'review', tone: 'amber' }
     case 'ready': return { text: 'ready for report', tone: 'green' }
-    case 'handedOff': return { text: 'report sent', tone: 'green' }
+    case 'handedOff': return { text: 'sent to TPR', tone: 'green' }
     case 'failed': return { text: 'failed', tone: 'red' }
   }
+}
+
+// ── Analysis hand-off (FailSense → TPR Reporter, kept by the shell) ──────────
+
+/** Larger bundles are refused rather than stored (≈200 KB expected). */
+const HANDOFF_MAX_CHARS = 5_000_000
+
+const receiveHandoff = async (d: Record<string, unknown>) => {
+  const str = (k: string) => (typeof d[k] === 'string' && (d[k] as string).trim() ? (d[k] as string) : undefined)
+  const handoffId = str('handoffId')
+  if (!handoffId) return
+  const reject = (reason: string) => { post({ cfg: 'workHandoffRejected', handoffId, reason }) }
+  const workItemId = str('workItemId'), projectId = str('projectId'), taskId = str('taskId')
+  const bundle = d.bundle
+  if (!workItemId || !projectId || !bundle || typeof bundle !== 'object' || Array.isArray(bundle)) {
+    reject('The hand-off was incomplete. Send it again.')
+    return
+  }
+  if (!loadToolLinks().some(l => l.tool === 'failsense' && l.projectId === projectId && l.workItemId === workItemId)) {
+    reject(`${workItemId} is not linked to this project on this device. Open the project from its task in Reliability Shell.`)
+    return
+  }
+  let size = 0
+  try { size = JSON.stringify(bundle).length } catch { reject('The analysis could not be read. Send it again.'); return }
+  if (size > HANDOFF_MAX_CHARS) { reject('The analysis is too large to keep (over 5 MB).'); return }
+  const receivedAt = new Date().toISOString()
+  try {
+    await putHandoff({ workItemId, handoffId, projectId, ...(taskId ? { taskId } : {}), receivedAt, bundle })
+  } catch {
+    reject('Reliability Shell could not save the analysis on this device (storage blocked or full).')
+    return
+  }
+  post({ cfg: 'workHandoffReceived', handoffId, receivedAt })
 }
