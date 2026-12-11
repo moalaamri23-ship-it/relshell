@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { WorkLogDialog } from './WorkLogDialog'
 import { CreateWorkDialog } from './CreateWorkDialog'
+import { ToolLaunchDialog } from './ToolLaunchDialog'
+import { ToolUpdateDialog } from './ToolUpdateDialog'
+import { linksForTask, onWorkUpdate, showFailSense, TOOLS, type ToolLink, type WorkUpdate } from '../toolPorts'
 import { TaskEditor } from './TaskEditor'
 import { StickyNotes, stickyReserve } from './StickyNotes'
 import { loadTaskNotes } from '../taskNotes'
@@ -51,7 +54,11 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
   // Bumped when a sticky note changes, so the cards re-read their notes.
   const [, setNotesRev] = useState(0)
   const [expanded, setExpanded] = useState<string | null>(null)
-  const [dialog, setDialog] = useState<{ group: WorkGroup; mode: 'log' | 'close' } | null>(null)
+  const [dialog, setDialog] = useState<{
+    group: WorkGroup; mode: 'log' | 'close'
+    /** Prefill from a FailSense progress update. */
+    prefill?: { notes: string; hours?: number; taskId: string }
+  } | null>(null)
   const [editing, setEditing] = useState<string | null>(null)
   // Ticks waiting out their Undo: task id → the progress to write.
   const [pending, setPending] = useState<Map<string, number>>(new Map())
@@ -62,6 +69,13 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
   const [creating, setCreating] = useState<{ task: PlannerTask; kind: WorkKind } | null>(null)
   const [links, setLinks] = useState<Map<string, PendingLink>>(loadPendingLinks)
   const [pollTick, setPollTick] = useState(0)
+  // Tools started from a task: the open menu, the launch dialog, and a bump when a link is added.
+  const [toolsMenu, setToolsMenu] = useState<string | null>(null)
+  const [launching, setLaunching] = useState<PlannerTask | null>(null)
+  const [, setToolRev] = useState(0)
+  // A progress update FailSense sent, waiting for Apply / Discard.
+  const [toolUpdate, setToolUpdate] = useState<WorkUpdate | null>(null)
+  useEffect(() => onWorkUpdate(setToolUpdate), [])
   const dataRef = useRef(data)
   dataRef.current = data
   const linksRef = useRef(links)
@@ -306,6 +320,7 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
     const link = links.get(t.id)
     const createKind = !inGroup && !done && !link && !refFromTitle(t.title) ? kindForBucket(bucketName.get(t.bucketId ?? '')) : null
     const linkStale = link ? isStale(link) : false
+    const toolLinks = linksForTask(t.id)
     return (
       <div key={t.id} className={`group relative rounded-lg border bg-white ${open ? 'border-slate-300 shadow-sm' : 'border-slate-200'} transition`}>
         <StickyNotes taskId={t.id} notes={notes} onChange={() => setNotesRev(v => v + 1)} />
@@ -342,6 +357,14 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
                     className="font-bold text-slate-800 underline underline-offset-2 hover:text-slate-950">Undo</button>
                 </span>
               )}
+              {toolLinks.map(l => (
+                <button key={l.projectId} type="button"
+                  onClick={e => { e.stopPropagation(); showFailSense() }}
+                  title={`Open "${l.projectName}" in FailSense`}
+                  className="px-1.5 py-0.5 rounded-full border border-teal-200 bg-teal-50 text-[10px] font-semibold text-teal-800 hover:bg-teal-100">
+                  FailSense · project open
+                </button>
+              ))}
               {link && !linkStale && (
                 <span className="text-[10px] font-semibold text-blue-600 flex items-center gap-1">
                   <svg className="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="3" strokeDasharray="40 20" /></svg>
@@ -395,6 +418,30 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
                 {t.bucketId && bucketName.get(t.bucketId) ? `Bucket: ${bucketName.get(t.bucketId)} · ` : ''}
                 Progress {t.percentComplete ?? 0}%{hours !== undefined ? ` · ${fmtHours(hours)} h` : d ? ' · no hours' : ''}
               </span>
+              {!done && (
+                <div className="relative">
+                  <button type="button" onClick={() => setToolsMenu(m => m === t.id ? null : t.id)}
+                    aria-haspopup="menu" aria-expanded={toolsMenu === t.id}
+                    className="h-7 px-2.5 rounded border border-slate-200 bg-white text-[11px] font-bold text-slate-700 hover:bg-slate-50">
+                    Tools ▾
+                  </button>
+                  {toolsMenu === t.id && (
+                    <>
+                      <div className="fixed inset-0 z-20" onClick={() => setToolsMenu(null)} />
+                      <div role="menu" className="absolute right-0 top-8 z-30 w-48 rounded-lg border border-slate-200 bg-white shadow-lg py-1">
+                        {TOOLS.map(tool => (
+                          <button key={tool.id} type="button" role="menuitem" disabled={!tool.connected}
+                            onClick={() => { setToolsMenu(null); setLaunching(t) }}
+                            className="w-full px-3 py-1.5 text-left text-xs flex items-center justify-between text-slate-800 hover:bg-slate-50 disabled:text-slate-400 disabled:hover:bg-white">
+                            <span className="font-semibold">{tool.name}</span>
+                            {!tool.connected && <span className="text-[10px]">soon</span>}
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
               <button type="button" onClick={() => setEditing(t.id)}
                 className="h-7 px-2.5 rounded border border-slate-200 bg-white text-[11px] font-bold text-slate-700 hover:bg-slate-50">
                 Edit task
@@ -568,6 +615,50 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
         />
       )}
 
+      {launching && (() => {
+        const ref = refFromTitle(launching.title)
+        return (
+          <ToolLaunchDialog
+            key={launching.id}
+            task={launching}
+            kind={ref ? KIND[ref.kind] : undefined}
+            row={ref ? works.get(ref.key) : undefined}
+            loadDetails={loadDetails}
+            onClose={() => setLaunching(null)}
+            onLinked={(_l: ToolLink) => setToolRev(v => v + 1)}
+          />
+        )
+      })()}
+
+      {toolUpdate && (() => {
+        const task = data?.tasks.find(t => t.id === toolUpdate.taskId)
+        const ref = task ? refFromTitle(task.title) : null
+        const kind = ref ? KIND[ref.kind] : undefined
+        const row = ref ? works.get(ref.key) : undefined
+        return (
+          <ToolUpdateDialog
+            key={toolUpdate.updateId}
+            flowUrl={flowUrl}
+            update={toolUpdate}
+            task={task}
+            kind={kind}
+            row={row}
+            reloadDetails={async id => {
+              fresh.current.delete(id)
+              return (await loadDetails([id])).get(id) ?? null
+            }}
+            onClose={() => setToolUpdate(null)}
+            onApplied={async ({ summary, hours, alsoWorkItem }) => {
+              if (task) { fresh.current.delete(task.id); await loadDetails([task.id]).catch(() => undefined) }
+              if (alsoWorkItem && ref && kind && row && data) {
+                const tasks = data.tasks.filter(t => refFromTitle(t.title)?.key === ref.key).sort(byDue)
+                setDialog({ group: { ref, kind, row, tasks }, mode: 'log', prefill: { notes: summary, hours, taskId: toolUpdate.taskId } })
+              }
+            }}
+          />
+        )
+      })()}
+
       {creating && (
         <CreateWorkDialog
           key={creating.task.id}
@@ -595,6 +686,9 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
           reloadRow={() => reloadRow(dialog.group.ref)}
           onClose={() => setDialog(null)}
           onSaved={async () => { await reloadRow(dialog.group.ref).catch(() => undefined) }}
+          initialNotes={dialog.prefill?.notes}
+          initialHours={dialog.prefill?.hours}
+          initialPicked={dialog.prefill ? [dialog.prefill.taskId] : undefined}
         />
       )}
     </div>

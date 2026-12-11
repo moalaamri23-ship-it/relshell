@@ -16,6 +16,11 @@ interface Props {
   reloadRow: () => Promise<WorkRow | undefined>
   onClose: () => void
   onSaved: () => Promise<void>
+  /** Prefill from a tool's progress update (FailSense "Send update to task"). */
+  initialNotes?: string
+  initialHours?: number
+  /** Tasks ticked at start; default: the open ones. */
+  initialPicked?: string[]
 }
 
 /** The status a Log starts from: rows still waiting to start move to the kind's working status. */
@@ -34,16 +39,16 @@ const logStatus = (kind: WorkKind, current: string) =>
  * file the row is read again (attaching changes its version, so Close writes with
  * the fresh etag) and the report's summary pre-fills the Description / Close Out.
  */
-export const WorkLogDialog = ({ flowUrl, kind, mode, row: initialRow, tasks, loadDetails, reloadRow, onClose, onSaved }: Props) => {
+export const WorkLogDialog = ({ flowUrl, kind, mode, row: initialRow, tasks, loadDetails, reloadRow, onClose, onSaved, initialNotes, initialHours, initialPicked }: Props) => {
   const closing = mode === 'close'
   const noun = kind.id
   const usesSummary = !!kind.summary && (kind.summary.when === 'always' || closing)
   const summaryLabel = kind.summary?.label ?? 'Description'
   const [row, setRow] = useState(initialRow)
   const [picked, setPicked] = useState<Set<string>>(
-    () => new Set(tasks.filter(t => closing || isDone(t) || (t.percentComplete ?? 0) > 0).map(t => t.id)))
-  const [notes, setNotes] = useState('')
-  const [hoursAdd, setHoursAdd] = useState('')
+    () => new Set(initialPicked ?? tasks.filter(t => closing || isDone(t) || (t.percentComplete ?? 0) > 0).map(t => t.id)))
+  const [notes, setNotes] = useState(initialNotes ?? '')
+  const [hoursAdd, setHoursAdd] = useState(initialHours ? String(initialHours) : '')
   const currentStatus = row.status ?? ''
   const statusChoices = closing ? kind.closeStatuses : kind.openStatuses
   const [status, setStatus] = useState(closing ? kind.closeStatuses[0] : logStatus(kind, currentStatus))

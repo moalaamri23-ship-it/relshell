@@ -192,6 +192,30 @@ active plan (Management Platform 2026, TPR team) through router task `planner` (
   `{tpr:'cancel'}`, which also hide it. The reporter attaches the file itself (router `work_attach`), which changes
   the row's version, so the dialog reloads the row before Close writes (else 409). Its `summary` becomes the last
   point of an STR Description or fills an empty FIR Close Out.
+- **Tools from a task** (`ToolLaunchDialog.tsx`, `src/toolPorts.ts`): an open task's expanded card has **Tools ▾**
+  (FailSense; FMECA Studio / RCM Studio listed as "soon"). FailSense opens a dialog prefilled from the task and its
+  work item: project name `<work id> · <task title>`, report type = the work kind, functional location found in the
+  titles/notes, period (last 12 months), optional hypothesis, and the context sent (row summary, task notes,
+  checklist, hours). **Open in FailSense** shows the FailSense frame and posts (origin-checked both ways):
+  shell → `{cfg:'workRequest', request, fingerprint:{workItemId, taskId, requestedAt}}` (queued until FailSense's
+  `{cfg:'workRequestReady'}`); FailSense → `{cfg:'workRequestAccepted', workItemId, projectId}` /
+  `workRequestDeclined` / `workRequestRejected {errors}`. A complete request (title, functional location, both period dates) makes FailSense
+  create the project at once and open its Data Management; with gaps, its intake opens prefilled for the rest. `workItemId` is the list id (`FIR-26156`, from the row or the title's `WorkRef.label`), or
+  `task:<id>` for a task outside a work item. Accepted → the link is kept **on this device only**
+  (`localStorage["reliability-hub-tool-links"]`) and the card shows a "FailSense · project open" chip that brings
+  FailSense back.
+- **Progress updates from FailSense** (`ToolUpdateDialog.tsx`): the engineer presses "Send update to task" in
+  FailSense → `{cfg:'workUpdate', updateId, workItemId, taskId, projectId, since?, until, summary (≤4000), hours?}`.
+  Accepted only from the FailSense origin and for a task ↔ project link on this device. The shell brings My Work to
+  the front with an editable preview; **nothing is written until Apply**. Apply (`task_details_update`) appends a
+  dated entry (`11 Dec 2026 · FailSense update (since …) · 1.5 h` + summary) to the task notes and adds the hours to
+  the task's numeric checklist item (creates it if missing). "Also update <id>" then opens Update X prefilled
+  (notes, hours, that task ticked), where the row's caps (FIR 10 h, ADN 30 h) and its own preview apply. Replies:
+  `{cfg:'workUpdateApplied', updateId, appliedAt}` / `{cfg:'workUpdateDiscarded', updateId}`; "Back to FailSense"
+  sends neither (the draft stays open there). Apply is idempotent: applied updateIds are kept
+  (`localStorage["reliability-hub-tool-updates"]`, last 200) and a re-sent one is only acknowledged with its
+  original appliedAt. Still to come: stage chips (`workStatus`, awaiting the user's approval) and the
+  FailSense → TPR Reporter hand-off.
 - Planner labels: slot names in TPR list `ActivePlan_Labels` (category9 = Swift Technical
   Response, category15 = Deferral & Waiver …), fallback copy in `planner.ts`.
 - The last answer is cached (`localStorage["reliability-hub-planner"]`) and shown while refreshing.
