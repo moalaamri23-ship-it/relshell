@@ -273,6 +273,18 @@ active plan (Management Platform 2026, TPR team) through router task `planner` (
   handoffId, reason}` (not linked, incomplete, over 5 MB, storage blocked). Received is what moves FailSense to
   `handedOff` (chip "sent to TPR"). Close X → Create report adds the stored bundle as `analysis` to `tpr:'open'`
   (the shell never reads inside it) and says "FailSense analysis included". workItemId = the reporter's `key`.
+- **FailSense from a TPR report** (report → shell → FailSense → shell → report): TPR Reporter's Tools button posts
+  `{tpr:'tool', tool:'failsense', requestId, kind, key, itemId?, request:{title, functionalLocation?, period?,
+  reportType?, hypothesis?, context?}}` (origin-checked; unreadable → `toolDeclined` "could not read"). The shell hides
+  the reporter, switches to My Work and opens `ToolLaunchDialog` in report mode (prefilled, context = the report's).
+  OK sends the usual workRequest with `source {system:'TPR Reporter', ref:key}` and fingerprint
+  `{workItemId:key, origin:'report', requestedAt}` (no taskId: FailSense hides "Send update to task"). Accepted → link
+  `{taskId:'', origin:'report', kind, itemId}` on this device and `{tpr:'toolStarted', requestId, tool, key, projectId}`;
+  Cancel / FailSense declined or rejected → `{tpr:'toolDeclined', …, reason}` and back to the reporter. Hand-offs work
+  as above (link check is workItemId + projectId). FailSense "Return to TPR Reporter" posts
+  `{cfg:'workReturn', workItemId, projectId}`; for a report link the shell shows the reporter and sends
+  `{tpr:'open', kind, key, itemId?, analysis}` with the stored bundle (`returnToReport`, toolPorts.ts). workStatus for
+  report links has no taskId and is ignored.
 - Planner labels: slot names in TPR list `ActivePlan_Labels` (category9 = Swift Technical
   Response, category15 = Deferral & Waiver …), fallback copy in `planner.ts`.
 - The last answer is cached (`localStorage["reliability-hub-planner"]`) and shown while refreshing.

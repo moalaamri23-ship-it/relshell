@@ -1,6 +1,7 @@
 import { DEFAULT_APPS } from './constants'
 import { storageGet, storageSet } from './safeStorage'
-import { putHandoff } from './handoffStore'
+import { getHandoff, putHandoff } from './handoffStore'
+import { openReporterAnalysis } from './tprReporter'
 
 /**
  * Tools started from a My Work task. The engineer picks a tool on a task, fills a
@@ -72,7 +73,8 @@ export interface WorkRequest {
   source?: { system: string; ref?: string }
 }
 
-export interface Fingerprint { workItemId: string; taskId?: string; requestedAt?: string }
+/** origin 'report': started from a TPR report (no task; FailSense hides "Send update to task"). */
+export interface Fingerprint { workItemId: string; taskId?: string; origin?: 'report'; requestedAt?: string }
 
 export interface WorkUpdate {
   updateId: string
@@ -149,6 +151,14 @@ export const handleToolMessage = (e: MessageEvent): boolean => {
     void receiveHandoff(data as Record<string, unknown>)
     return true
   }
+  if (data.cfg === 'workReturn') {
+    const d = data as { workItemId?: unknown; projectId?: unknown }
+    const link = typeof d.workItemId === 'string' && typeof d.projectId === 'string'
+      ? loadToolLinks().find(l => l.tool === 'failsense' && l.origin === 'report' && l.projectId === d.projectId && l.workItemId === d.workItemId)
+      : undefined
+    if (link) void returnToReport(link)
+    return true
+  }
   if (data.cfg === 'workUpdate') {
     const u = parseUpdate(data as Record<string, unknown>)
     // Only for a task this device linked to that project.
@@ -199,6 +209,11 @@ export interface ToolLink {
   projectId: string
   projectName: string
   createdAt: string
+  /** Started from a TPR report (taskId is ''): workReturn goes back to that report. */
+  origin?: 'report'
+  /** The report's work kind and list item id (report links). */
+  kind?: string
+  itemId?: number
 }
 
 const LINKS_KEY = 'reliability-hub-tool-links'
@@ -345,4 +360,14 @@ const receiveHandoff = async (d: Record<string, unknown>) => {
     return
   }
   post({ cfg: 'workHandoffReceived', handoffId, receivedAt })
+}
+
+/** FailSense "Return to TPR Reporter": open that report with the stored analysis. */
+export const returnToReport = async (link: ToolLink) => {
+  const h = await getHandoff(link.workItemId)
+  openReporterAnalysis({
+    kind: link.kind ?? '', key: link.workItemId,
+    ...(link.itemId !== undefined ? { itemId: link.itemId } : {}),
+    ...(h && h.projectId === link.projectId ? { analysis: h.bundle } : {}),
+  })
 }

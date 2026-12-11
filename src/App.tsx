@@ -102,6 +102,8 @@ export default function App() {
     connectReporter(
       () => frameRefs.current.get(REPORTER_ID)?.contentWindow,
       on => setActiveApp(on ? appsRef.current.find(a => a.id === REPORTER_ID) ?? null : null),
+      // A report's "Tools → FailSense" is set up in My Work.
+      () => setView('work'),
     )
     // FailSense: a task's Tools menu starts a project there (src/toolPorts.ts).
     connectFailSense(

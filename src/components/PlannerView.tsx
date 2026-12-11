@@ -5,6 +5,7 @@ import { WorkLogDialog } from './WorkLogDialog'
 import { CreateWorkDialog } from './CreateWorkDialog'
 import { AddTaskDialog } from './AddTaskDialog'
 import { ToolLaunchDialog } from './ToolLaunchDialog'
+import { onReporterTool, type ReporterToolRequest } from '../tprReporter'
 import { ToolUpdateDialog } from './ToolUpdateDialog'
 import { linksForTask, onToolStatus, onWorkUpdate, showFailSense, stageChip, statusOf, TOOLS, type ToolLink, type WorkUpdate } from '../toolPorts'
 import { TaskEditor } from './TaskEditor'
@@ -143,6 +144,9 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
   // A progress update FailSense sent, waiting for Apply / Discard.
   const [toolUpdate, setToolUpdate] = useState<WorkUpdate | null>(null)
   useEffect(() => onWorkUpdate(setToolUpdate), [])
+  // TPR Reporter asked to start FailSense from a report: the same dialog, linked to the report.
+  const [reportTool, setReportTool] = useState<ReporterToolRequest | null>(null)
+  useEffect(() => onReporterTool(setReportTool), [])
   // A FailSense stage report re-renders the cards' chips.
   useEffect(() => onToolStatus(() => setToolRev(v => v + 1)), [])
   const dataRef = useRef(data)
@@ -1128,6 +1132,15 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
             return (await loadDetails([editTask.id])).get(editTask.id) ?? null
           }}
           onSaved={(patch) => { if (Object.keys(patch).length) patchTask(editTask.id, patch) }}
+        />
+      )}
+
+      {reportTool && (
+        <ToolLaunchDialog
+          key={reportTool.requestId}
+          report={reportTool}
+          onClose={() => setReportTool(null)}
+          onLinked={() => setToolRev(v => v + 1)}
         />
       )}
 
