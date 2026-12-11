@@ -214,8 +214,15 @@ active plan (Management Platform 2026, TPR team) through router task `planner` (
   `{cfg:'workUpdateApplied', updateId, appliedAt}` / `{cfg:'workUpdateDiscarded', updateId}`; "Back to FailSense"
   sends neither (the draft stays open there). Apply is idempotent: applied updateIds are kept
   (`localStorage["reliability-hub-tool-updates"]`, last 200) and a re-sent one is only acknowledged with its
-  original appliedAt. Still to come: stage chips (`workStatus`, awaiting the user's approval) and the
-  FailSense → TPR Reporter hand-off.
+  original appliedAt.
+- **Stage chips** (`workStatus`): FailSense posts `{cfg:'workStatus', workItemId, taskId, projectId, stage, at,
+  message?, counts?:{events, pendingReview}}` on every stage change; the shell sends `{cfg:'workStatusRequest'}`
+  after each `workRequestReady` to catch up. Accepted only from the FailSense origin, for a linked task+project, with
+  a known stage; an older `at` never replaces a newer one. Kept per project on this device
+  (`localStorage["reliability-hub-tool-status"]`, `stageChip()` in toolPorts). The card chip reads
+  importing data / confirm columns / analysing / N to review / ready for report / report sent / failed (tooltip:
+  FailSense's message and time). Display only: nothing is written to Planner or the lists. Still to come: the
+  FailSense → TPR Reporter hand-off (`handedOff`).
 - Planner labels: slot names in TPR list `ActivePlan_Labels` (category9 = Swift Technical
   Response, category15 = Deferral & Waiver …), fallback copy in `planner.ts`.
 - The last answer is cached (`localStorage["reliability-hub-planner"]`) and shown while refreshing.

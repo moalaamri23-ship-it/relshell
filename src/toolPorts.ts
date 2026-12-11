@@ -17,6 +17,10 @@ import { storageGet, storageSet } from './safeStorage'
  * A complete request (title, functional location, both period dates) is created at
  * once; with gaps, FailSense's intake opens prefilled for the rest.
  *
+ * Stage reports (automatic, latest wins; the shell asks for them after every workRequestReady):
+ *   FailSense → shell  { cfg: 'workStatus', workItemId, taskId, projectId, stage, at, message?, counts? }
+ *   shell → FailSense  { cfg: 'workStatusRequest', projectId? }   no projectId = every linked project
+ *
  * Progress updates (the engineer presses "Send update to task" in FailSense):
  *   FailSense → shell  { cfg: 'workUpdate', updateId, workItemId, taskId, projectId, since?, until, summary, hours? }
  *   shell → FailSense  { cfg: 'workUpdateApplied', updateId, appliedAt } | { cfg: 'workUpdateDiscarded', updateId }
@@ -85,6 +89,7 @@ let show: (on: boolean) => void = () => {}
 let showWork: () => void = () => {}
 const listeners = new Set<(m: ToolReply) => void>()
 const updateListeners = new Set<(u: WorkUpdate) => void>()
+const statusListeners = new Set<() => void>()
 
 const post = (msg: object) => {
   const w = frameWindow()
@@ -119,6 +124,19 @@ export const handleToolMessage = (e: MessageEvent): boolean => {
   if (!FAILSENSE_ORIGIN || e.origin !== FAILSENSE_ORIGIN) return false
   const data = e.data as { cfg?: string } | null
   if (!data || typeof data.cfg !== 'string') return false
+  if (data.cfg === 'workStatus') {
+    const st = parseStatus(data as Record<string, unknown>)
+    if (st && loadToolLinks().some(l => l.tool === 'failsense' && l.projectId === st.projectId && l.taskId === st.taskId)) {
+      const all = loadStatuses()
+      const cur = all[st.projectId]
+      if (!cur || cur.at <= st.at) {
+        all[st.projectId] = st
+        storageSet(STATUS_KEY, JSON.stringify(all))
+        statusListeners.forEach(l => l())
+      }
+    }
+    return true
+  }
   if (data.cfg === 'workUpdate') {
     const u = parseUpdate(data as Record<string, unknown>)
     // Only for a task this device linked to that project.
@@ -134,6 +152,8 @@ export const handleToolMessage = (e: MessageEvent): boolean => {
   if (data.cfg === 'workRequestReady') {
     ready = true
     if (queued && post(queued)) queued = null
+    // Catch up on stages that changed while the shell was away.
+    if (loadToolLinks().some(l => l.tool === 'failsense')) post({ cfg: 'workStatusRequest' })
   } else if (data.cfg === 'workRequestAccepted' || data.cfg === 'workRequestDeclined' || data.cfg === 'workRequestRejected') {
     // Accepted: the engineer is in the new project, so FailSense stays open.
     if (data.cfg !== 'workRequestAccepted') show(false)
@@ -218,3 +238,66 @@ export const isUpdateApplied = (updateId: string) => appliedUpdates().has(update
 
 /** The engineer discarded it: FailSense keeps its last-update mark. */
 export const updateDiscarded = (updateId: string) => post({ cfg: 'workUpdateDiscarded', updateId })
+
+// ── Stage reports (FailSense → task card) ────────────────────────────────────
+
+export type ToolStage = 'importing' | 'mapping' | 'analysing' | 'review' | 'ready' | 'handedOff' | 'failed'
+const STAGES: ToolStage[] = ['importing', 'mapping', 'analysing', 'review', 'ready', 'handedOff', 'failed']
+
+export interface ToolStatus {
+  projectId: string
+  taskId: string
+  workItemId: string
+  stage: ToolStage
+  at: string
+  message?: string
+  counts?: { events?: number; pendingReview?: number }
+}
+
+const STATUS_KEY = 'reliability-hub-tool-status'
+
+const parseStatus = (d: Record<string, unknown>): ToolStatus | null => {
+  const str = (k: string) => (typeof d[k] === 'string' && (d[k] as string).trim() ? (d[k] as string) : undefined)
+  const projectId = str('projectId'), taskId = str('taskId'), workItemId = str('workItemId'), at = str('at')
+  const stage = str('stage') as ToolStage | undefined
+  if (!projectId || !taskId || !workItemId || !at || !stage || !STAGES.includes(stage)) return null
+  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined)
+  const c = d.counts && typeof d.counts === 'object' ? (d.counts as Record<string, unknown>) : null
+  const counts = c ? { events: num(c.events), pendingReview: num(c.pendingReview) } : undefined
+  return {
+    projectId, taskId, workItemId, stage, at,
+    ...(str('message') ? { message: str('message')!.slice(0, 200) } : {}),
+    ...(counts ? { counts } : {}),
+  }
+}
+
+const loadStatuses = (): Record<string, ToolStatus> => {
+  try {
+    const raw = storageGet(STATUS_KEY)
+    const v = raw ? JSON.parse(raw) : {}
+    return v && typeof v === 'object' ? v : {}
+  } catch { return {} }
+}
+
+/** The latest stage FailSense reported for a project (this device). */
+export const statusOf = (projectId: string): ToolStatus | undefined => loadStatuses()[projectId]
+
+export const onToolStatus = (fn: () => void) => {
+  statusListeners.add(fn)
+  return () => { statusListeners.delete(fn) }
+}
+
+/** Chip text and tone for a stage. */
+export const stageChip = (st?: ToolStatus): { text: string; tone: 'teal' | 'amber' | 'red' | 'green' } => {
+  if (!st) return { text: 'project open', tone: 'teal' }
+  const n = st.counts?.pendingReview
+  switch (st.stage) {
+    case 'importing': return { text: 'importing data', tone: 'teal' }
+    case 'mapping': return { text: 'confirm columns', tone: 'amber' }
+    case 'analysing': return { text: 'analysing', tone: 'teal' }
+    case 'review': return { text: n ? `${n} to review` : 'review', tone: 'amber' }
+    case 'ready': return { text: 'ready for report', tone: 'green' }
+    case 'handedOff': return { text: 'report sent', tone: 'green' }
+    case 'failed': return { text: 'failed', tone: 'red' }
+  }
+}

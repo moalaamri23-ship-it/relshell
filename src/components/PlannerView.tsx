@@ -3,7 +3,7 @@ import { WorkLogDialog } from './WorkLogDialog'
 import { CreateWorkDialog } from './CreateWorkDialog'
 import { ToolLaunchDialog } from './ToolLaunchDialog'
 import { ToolUpdateDialog } from './ToolUpdateDialog'
-import { linksForTask, onWorkUpdate, showFailSense, TOOLS, type ToolLink, type WorkUpdate } from '../toolPorts'
+import { linksForTask, onToolStatus, onWorkUpdate, showFailSense, stageChip, statusOf, TOOLS, type ToolLink, type WorkUpdate } from '../toolPorts'
 import { TaskEditor } from './TaskEditor'
 import { StickyNotes, stickyReserve } from './StickyNotes'
 import { loadTaskNotes } from '../taskNotes'
@@ -76,6 +76,8 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
   // A progress update FailSense sent, waiting for Apply / Discard.
   const [toolUpdate, setToolUpdate] = useState<WorkUpdate | null>(null)
   useEffect(() => onWorkUpdate(setToolUpdate), [])
+  // A FailSense stage report re-renders the cards' chips.
+  useEffect(() => onToolStatus(() => setToolRev(v => v + 1)), [])
   const dataRef = useRef(data)
   dataRef.current = data
   const linksRef = useRef(links)
@@ -357,14 +359,24 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
                     className="font-bold text-slate-800 underline underline-offset-2 hover:text-slate-950">Undo</button>
                 </span>
               )}
-              {toolLinks.map(l => (
-                <button key={l.projectId} type="button"
-                  onClick={e => { e.stopPropagation(); showFailSense() }}
-                  title={`Open "${l.projectName}" in FailSense`}
-                  className="px-1.5 py-0.5 rounded-full border border-teal-200 bg-teal-50 text-[10px] font-semibold text-teal-800 hover:bg-teal-100">
-                  FailSense · project open
-                </button>
-              ))}
+              {toolLinks.map(l => {
+                const st = statusOf(l.projectId)
+                const chip = stageChip(st)
+                const tone = {
+                  teal: 'border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100',
+                  amber: 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100',
+                  red: 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100',
+                  green: 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100',
+                }[chip.tone]
+                return (
+                  <button key={l.projectId} type="button"
+                    onClick={e => { e.stopPropagation(); showFailSense() }}
+                    title={[`Open "${l.projectName}" in FailSense`, st?.message, st ? `Updated ${new Date(st.at).toLocaleString()}` : ''].filter(Boolean).join('\n')}
+                    className={`px-1.5 py-0.5 rounded-full border text-[10px] font-semibold ${tone}`}>
+                    FailSense · {chip.text}
+                  </button>
+                )
+              })}
               {link && !linkStale && (
                 <span className="text-[10px] font-semibold text-blue-600 flex items-center gap-1">
                   <svg className="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="3" strokeDasharray="40 20" /></svg>
