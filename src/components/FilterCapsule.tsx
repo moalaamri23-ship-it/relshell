@@ -43,26 +43,69 @@ const SECONDARY_PRESETS: DatePreset[] = ['tomorrow', 'this-month', 'last-30', 'n
 const PRIMARY_OPS: DateOperator[] = ['between', 'before', 'after']
 const SECONDARY_OPS: DateOperator[] = ['on']
 
-/** Horizontal scroll rail with smooth wheel glide and subtle edge fade/nudge arrows. */
+/** Horizontal scroll rail with wheel glide and hover auto-scroll on the ‹ / › edges. */
 const ScrollStage = ({ children, resetKey }: { children: ReactNode; resetKey: string }) => {
   const ref = useRef<HTMLDivElement>(null)
+  const rafRef = useRef<number | null>(null)
   const [canLeft, setCanLeft] = useState(false)
   const [canRight, setCanRight] = useState(false)
+
+  const stopHoverScroll = () => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current)
+      rafRef.current = null
+    }
+  }
 
   const measure = () => {
     const el = ref.current
     if (!el) return
-    setCanLeft(el.scrollLeft > 4)
-    setCanRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4)
+    const left = el.scrollLeft > 4
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4
+    setCanLeft(left)
+    setCanRight(right)
+  }
+
+  const startHoverScroll = (dir: -1 | 1) => {
+    stopHoverScroll()
+    const startAt = performance.now()
+    let prev = startAt
+    const step = (now: number) => {
+      const el = ref.current
+      if (!el) { stopHoverScroll(); return }
+      const dt = Math.min(now - prev, 50) / 1000
+      prev = now
+      // Smooth ease-in over 140ms so brushing the edge feels controlled, then glides steadily.
+      const ramp = Math.min(1, (now - startAt) / 140)
+      const speed = 130 + 210 * ramp
+      const before = el.scrollLeft
+      el.scrollLeft += dir * speed * dt
+      measure()
+      const atEdge = (dir < 0 && el.scrollLeft <= 0) || (dir > 0 && el.scrollLeft + el.clientWidth >= el.scrollWidth - 1)
+      if (atEdge || (el.scrollLeft === before && ramp >= 1)) {
+        stopHoverScroll()
+        return
+      }
+      rafRef.current = requestAnimationFrame(step)
+    }
+    rafRef.current = requestAnimationFrame(step)
   }
 
   useEffect(() => {
+    measure()
+  }, [children])
+
+  useEffect(() => {
+    stopHoverScroll()
     const el = ref.current
     if (el) el.scrollLeft = 0
     measure()
     const ro = el && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
     if (el && ro) ro.observe(el)
-    return () => ro?.disconnect()
+    return () => {
+      stopHoverScroll()
+      ro?.disconnect()
+    }
   }, [resetKey])
 
   const onWheel = (e: WheelEvent<HTMLDivElement>) => {
@@ -75,24 +118,33 @@ const ScrollStage = ({ children, resetKey }: { children: ReactNode; resetKey: st
   }
 
   const nudge = (dir: -1 | 1) => {
+    stopHoverScroll()
     ref.current?.scrollBy({ left: dir * 180, behavior: 'smooth' })
   }
 
   return (
     <div className="relative flex-1 min-w-0 flex items-center">
       <div ref={ref} onScroll={measure} onWheel={onWheel}
-        className="animate-capsule-stage w-full flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5 pr-4">
+        className="animate-capsule-stage w-full flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5 pr-6">
         {children}
       </div>
       {canLeft && (
-        <button type="button" onClick={() => nudge(-1)} aria-label="Scroll options left"
-          className="absolute left-0 inset-y-0 w-7 flex items-center justify-start pl-0.5 bg-gradient-to-r from-white via-white/90 to-transparent text-slate-400 hover:text-slate-700 transition">
+        <button type="button"
+          onMouseEnter={() => startHoverScroll(-1)}
+          onMouseLeave={stopHoverScroll}
+          onClick={() => nudge(-1)}
+          aria-label="Scroll options left"
+          className="absolute left-0 inset-y-0 w-8 flex items-center justify-start pl-1 bg-gradient-to-r from-white via-white/95 to-transparent text-slate-400 hover:text-slate-800 transition">
           <span className="text-sm leading-none">‹</span>
         </button>
       )}
       {canRight && (
-        <button type="button" onClick={() => nudge(1)} aria-label="Scroll options right"
-          className="absolute right-0 inset-y-0 w-7 flex items-center justify-end pr-0.5 bg-gradient-to-l from-white via-white/90 to-transparent text-slate-400 hover:text-slate-700 transition">
+        <button type="button"
+          onMouseEnter={() => startHoverScroll(1)}
+          onMouseLeave={stopHoverScroll}
+          onClick={() => nudge(1)}
+          aria-label="Scroll options right"
+          className="absolute right-0 inset-y-0 w-8 flex items-center justify-end pr-1 bg-gradient-to-l from-white via-white/95 to-transparent text-slate-400 hover:text-slate-800 transition">
           <span className="text-sm leading-none">›</span>
         </button>
       )}
