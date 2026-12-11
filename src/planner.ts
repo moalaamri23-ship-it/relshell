@@ -9,6 +9,7 @@ import { storageGet, storageSet } from './safeStorage'
  *   op task_details        → Planner task details (description, checklist, references)
  *   op task_update         → writes title, bucket, progress, dates, labels (v1.9)
  *   op task_details_update → writes notes, checklist, links (v1.9)
+ *   op task_create         → a new task in the active plan, assigned to you (v1.15)
  */
 
 export interface PlannerTask {
@@ -23,6 +24,8 @@ export interface PlannerTask {
   completedDateTime?: string | null
   hasDescription?: boolean
   appliedCategories?: Record<string, boolean> | null
+  /** Assignee user id → assignment. */
+  assignments?: Record<string, unknown> | null
 }
 
 export interface PlannerData {
@@ -210,6 +213,44 @@ export interface DetailsPatch { description?: string; checklist?: ChecklistItem[
 
 export const updateTaskDetails = (flowUrl: string, id: string, patch: DetailsPatch) =>
   routerCall<TaskDetails>(flowUrl, { task: 'planner', op: 'task_details_update', id, ...patch })
+
+/** A new task: always in the active plan; labels are written right after it is made. */
+export interface NewTask {
+  title: string
+  bucketId: string
+  startDateTime?: string | null
+  dueDateTime?: string | null
+  /** Only the slots to turn on: { category21: true }. */
+  categories?: Record<string, boolean>
+}
+
+export const NEEDS_V115 = 'Import AI Router v1.15 (Settings → Router Set-up) to add tasks from My Work.'
+
+/**
+ * The engineer's own Planner user id: "List my tasks" only returns tasks assigned
+ * to them, so it is the id every task shares (the most common one, should a task
+ * miss it).
+ */
+export const myUserId = (data: PlannerData): string => {
+  const count = new Map<string, number>()
+  for (const t of data.tasks) for (const id of Object.keys(t.assignments ?? {})) count.set(id, (count.get(id) ?? 0) + 1)
+  return [...count].sort((a, b) => b[1] - a[1])[0]?.[0] ?? ''
+}
+
+export const createTask = async (flowUrl: string, data: PlannerData, task: NewTask) => {
+  if (!data.plan.id || !data.plan.groupId) throw new RouterError('The active plan is not known yet. Refresh My Work first.', 0)
+  try {
+    return await routerCall<PlannerTask & { labelError?: string }>(flowUrl, {
+      task: 'planner', op: 'task_create',
+      groupId: data.plan.groupId, planId: data.plan.id, assignTo: myUserId(data),
+      title: task.title, bucketId: task.bucketId,
+      startDateTime: task.startDateTime ?? null, dueDateTime: task.dueDateTime ?? null,
+      categories: task.categories ?? {},
+    })
+  } catch (e) {
+    throw e instanceof RouterError && /unknown planner op/i.test(e.message) ? new RouterError(NEEDS_V115, 400, 'old_router') : e
+  }
+}
 
 /** A new checklist item id: Planner wants a short unique string. */
 export const newChecklistId = () => String(Math.floor(10000 + Math.random() * 89999))

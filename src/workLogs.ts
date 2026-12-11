@@ -365,7 +365,8 @@ export const draftSummary = async (
 /** Planner bucket → the log a task in it is created in. TR is never created this way. */
 export const kindForBucket = (bucket?: string | null): WorkKind | null => {
   const b = (bucket ?? '').toLowerCase()
-  if (/swift\s+technical\s+response/.test(b)) return KIND.STR
+  // The plan's STR bucket is "Swift Inquiry Response".
+  if (/\bswift\b/.test(b)) return KIND.STR
   if (/field\s+inspection\s+report/.test(b)) return KIND.FIR
   if (/\badministrat/.test(b)) return KIND.ADN
   return null

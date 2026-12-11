@@ -1,20 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { fmtHours, hoursOf, today, type PlannerTask, type TaskDetails } from '../planner'
+import { fmtHours, hoursOf, today, type PlannerData, type PlannerTask, type TaskDetails } from '../planner'
 import {
   createWorkRow, draftCreateFields, fetchWorkSchema, isCreateFieldVisible, isSupervisorField,
   resolveInSeatSupervisor, withStatusLine, FORM_TYPES, PLACEHOLDER, TEXT_TYPES, USER_TYPES,
   type NewField, type SiteUser, type WorkField, type WorkKind, type WorkSchema,
 } from '../workLogs'
 import { PeoplePicker } from './PeoplePicker'
+import { PlacementFields } from './PlacementFields'
+import { placementFor, type Placement } from '../taskPlacement'
 
 interface Props {
   flowUrl: string
   kind: WorkKind
-  task: PlannerTask
+  /** "Log to X" from a task; absent for "+ STR / ADN / TR / FIR" at the top of My Work. */
+  task?: PlannerTask
+  /** The plan, for the first task's bucket and labels (top buttons only). */
+  data?: PlannerData | null
   loadDetails: (ids: string[]) => Promise<Map<string, TaskDetails | null>>
   onClose: () => void
   /** The row was created; its id comes later from the list's workflow. */
-  onCreated: (itemId: number) => void
+  onCreated: (itemId: number, made: { title: string; placement?: Placement }) => void
 }
 
 type Values = Record<string, string>
@@ -46,7 +51,11 @@ const cleanTextDefault = (d?: string | null) => {
  * MailTips and can be changed via the SharePoint directory people picker.
  * Nothing is written until the engineer reviews the values and clicks Create.
  */
-export const CreateWorkDialog = ({ flowUrl, kind, task, loadDetails, onClose, onCreated }: Props) => {
+export const CreateWorkDialog = ({ flowUrl, kind, task, data, loadDetails, onClose, onCreated }: Props) => {
+  // From the top bar the first task is made by the list's workflow; the bucket and
+  // labels picked here go on it once it shows (TR: its own bucket and team label).
+  const [place, setPlace] = useState<Placement | null>(() =>
+    !task && data && kind.id !== 'TR' ? placementFor(data, kind.id, null, []) : null)
   const [schema, setSchema] = useState<WorkSchema | null>(null)
   const [details, setDetails] = useState<TaskDetails | null>(null)
   const [values, setValues] = useState<Values>({})
@@ -60,6 +69,8 @@ export const CreateWorkDialog = ({ flowUrl, kind, task, loadDetails, onClose, on
   const [error, setError] = useState('')
   const [drafted, setDrafted] = useState(false)
   const started = useRef(false)
+  const valuesRef = useRef(values)
+  valuesRef.current = values
 
   const c = kind.cols
   const closeOnlySummary = kind.summary?.when === 'close' ? c.summary : undefined
@@ -82,7 +93,8 @@ export const CreateWorkDialog = ({ flowUrl, kind, task, loadDetails, onClose, on
     setBusy('draft')
     setError('')
     try {
-      const got = await draftCreateFields(flowUrl, { kind, fields, task, details: d, notes })
+      const src: PlannerTask = task ?? { id: 'new', planId: '', title: (valuesRef.current[c.subject] ?? '').trim() || '(no subject yet)' }
+      const got = await draftCreateFields(flowUrl, { kind, fields, task: src, details: d, notes })
       setValues(v => ({ ...v, ...got }))
       setDrafted(true)
     } catch (e) {
@@ -98,21 +110,21 @@ export const CreateWorkDialog = ({ flowUrl, kind, task, loadDetails, onClose, on
     started.current = true
     ;(async () => {
       try {
-        const [s, dm] = await Promise.all([fetchWorkSchema(flowUrl, kind), loadDetails([task.id])])
-        const d = dm.get(task.id) ?? null
+        const [s, dm] = await Promise.all([fetchWorkSchema(flowUrl, kind), task ? loadDetails([task.id]) : Promise.resolve(null)])
+        const d = task ? dm?.get(task.id) ?? null : null
         const visible = s.fields.filter(f => isCreateFieldVisible(kind, s, f))
         const v: Values = {}
         const mv: MultiValues = {}
         const hours = hoursOf(d).hours
         for (const f of visible) {
-          if (f.name === c.subject) v[f.name] = task.title
+          if (f.name === c.subject) v[f.name] = task?.title ?? ''
           else if (f.name === c.status) {
             v[f.name] = f.default && f.choices.includes(f.default) ? f.default
               : kind.startStatuses.find(x => f.choices.includes(x)) ?? kind.openStatuses.find(x => f.choices.includes(x)) ?? f.choices[0] ?? ''
           } else if (f.name === c.hours) v[f.name] = hours !== undefined ? fmtHours(hours) : '0'
           else if (f.type === 'DateTime') {
-            v[f.name] = /start/i.test(f.name) ? toDateInput(task.startDateTime) || today()
-              : /deadline|due|target/i.test(f.name) ? toDateInput(task.dueDateTime) || (f.required ? today() : '')
+            v[f.name] = /start/i.test(f.name) ? toDateInput(task?.startDateTime) || today()
+              : /deadline|due|target/i.test(f.name) ? toDateInput(task?.dueDateTime) || (f.required ? today() : '')
               : f.required ? today() : ''
           } else if (f.type === 'Boolean') v[f.name] = f.default === '1' ? '1' : '0'
           else if (f.type === 'Choice' && f.default && f.choices.includes(f.default)) v[f.name] = f.default
@@ -150,7 +162,7 @@ export const CreateWorkDialog = ({ flowUrl, kind, task, loadDetails, onClose, on
         const fields = visible.filter(f => FORM_TYPES.includes(f.type) &&
           f.name !== c.subject && f.name !== closeOnlySummary && f.name !== c.status &&
           (TEXT_TYPES.includes(f.type) || (f.type === 'Choice' && f.choices.length > 0)))
-        if (d?.description?.trim() || task.title.trim()) await draft(s, d, fields)
+        if (task && (d?.description?.trim() || task.title.trim())) await draft(s, d, fields)
       } catch (e) {
         setBusy('')
         setError((e as Error).message)
@@ -218,7 +230,7 @@ export const CreateWorkDialog = ({ flowUrl, kind, task, loadDetails, onClose, on
     try {
       const r = await createWorkRow(flowUrl, kind, out.fields.map(({ name, value }) => ({ name, value })))
       if (!r?.Id) throw new Error('SharePoint did not return the new row.')
-      onCreated(r.Id)
+      onCreated(r.Id, { title: (values[c.subject] ?? '').trim(), placement: place ?? undefined })
       onClose()
     } catch (e) {
       setError((e as Error).message)
@@ -279,8 +291,8 @@ export const CreateWorkDialog = ({ flowUrl, kind, task, loadDetails, onClose, on
       <div className="fixed inset-x-0 top-[6vh] mx-auto z-50 w-[min(860px,calc(100vw-32px))] max-h-[88vh] flex flex-col rounded-xl bg-white shadow-2xl border border-slate-200 animate-enter">
         <div className="px-5 py-4 border-b border-slate-100 flex items-start gap-3">
           <div className="flex-1 min-w-0">
-            <div className="text-[11px] font-bold uppercase tracking-wide text-slate-400">Log to {kind.id} · new {kind.listName} item</div>
-            <div className="text-sm font-semibold text-slate-900 truncate">{task.title}</div>
+            <div className="text-[11px] font-bold uppercase tracking-wide text-slate-400">{task ? `Log to ${kind.id} · ` : ''}new {kind.listName} item</div>
+            <div className="text-sm font-semibold text-slate-900 truncate">{task?.title ?? (values[c.subject]?.trim() || `New ${kind.id}`)}</div>
           </div>
           <button onClick={onClose} disabled={busy === 'save'} className="text-slate-400 hover:text-slate-700 text-lg leading-none px-1">×</button>
         </div>
@@ -291,16 +303,18 @@ export const CreateWorkDialog = ({ flowUrl, kind, task, loadDetails, onClose, on
           {!loading && schema && stage === 'edit' && (
             <>
               <p className="text-xs text-slate-500">
-                The {kind.id} number is given by SharePoint about a minute after the item is created; this task is then
-                renamed to it. Required text the task does not answer yet is written as "{PLACEHOLDER}": complete it before closing.
+                {task
+                  ? <>The {kind.id} number is given by SharePoint about a minute after the item is created; this task is then renamed to it.</>
+                  : <>The {kind.id} number is given by SharePoint about a minute after the item is created, and its workflow then adds the first Planner task{kind.id === 'TR' ? ' in a new bucket named after the TR, labelled by team' : ''}.</>}
+                {' '}Required text {task ? 'the task does not answer yet' : 'left empty'} is written as "{PLACEHOLDER}": complete it before closing.
               </p>
 
               <div>
                 <div className="text-xs font-bold text-slate-700 mb-1">Notes for the AI (optional)</div>
                 <textarea value={notes} onChange={e => setNotes(e.target.value)} rows={2}
-                  placeholder="Background, what was found, recommendations…"
+                  placeholder={task ? 'Background, what was found, recommendations…' : 'What is this about? The AI fills the columns from the subject and these notes.'}
                   className="w-full px-3 py-2 text-sm rounded border border-slate-200 focus:outline-none focus:border-slate-400" />
-                <button onClick={() => draft(schema, details, aiFields)} disabled={!!busy || !aiFields.length}
+                <button onClick={() => draft(schema, details, aiFields)} disabled={!!busy || !aiFields.length || (!task && !notes.trim() && !(values[c.subject] ?? '').trim())}
                   className="mt-2 h-8 px-3 rounded bg-brand-600 hover:bg-brand-700 disabled:opacity-50 text-xs font-bold text-white">
                   {busy === 'draft' ? 'Filling from the task… (up to a minute)' : drafted ? 'Fill again with AI' : 'Fill with AI'}
                 </button>
@@ -317,6 +331,13 @@ export const CreateWorkDialog = ({ flowUrl, kind, task, loadDetails, onClose, on
                   </div>
                 ))}
               </div>
+
+              {place && data && (
+                <div className="rounded-lg border border-slate-200 bg-slate-50/60 px-3 py-3">
+                  <div className="text-xs font-bold text-slate-700 mb-2">First Planner task <span className="font-normal text-slate-400">· made by the workflow, then moved here</span></div>
+                  <PlacementFields data={data} kind={kind.id} value={place} onChange={setPlace} />
+                </div>
+              )}
 
               {others.length > 0 && (
                 <p className="text-[11px] text-slate-400">
@@ -342,7 +363,9 @@ export const CreateWorkDialog = ({ flowUrl, kind, task, loadDetails, onClose, on
                   ))}
                 </tbody>
               </table>
-              <p className="text-[11px] text-slate-400">The task "{task.title}" is renamed to "&lt;{kind.id} number&gt; - {task.title}" once SharePoint gives the number.</p>
+              {task
+                ? <p className="text-[11px] text-slate-400">The task "{task.title}" is renamed to "&lt;{kind.id} number&gt; - {task.title}" once SharePoint gives the number.</p>
+                : <p className="text-[11px] text-slate-400">My Work shows the new {kind.id} as waiting until its first task arrives (about a minute).{place && data ? ` That task then goes to ${data.buckets.find(b => b.id === place.bucketId)?.name ?? 'the picked bucket'}${place.categories.length ? `, labelled ${place.categories.map(s2 => data.categories[s2]).filter(Boolean).join(', ')}` : ''}.` : ''}</p>}
             </>
           )}
 

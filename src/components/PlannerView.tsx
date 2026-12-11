@@ -1,13 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { WorkLogDialog } from './WorkLogDialog'
 import { CreateWorkDialog } from './CreateWorkDialog'
+import { AddTaskDialog } from './AddTaskDialog'
 import { ToolLaunchDialog } from './ToolLaunchDialog'
 import { ToolUpdateDialog } from './ToolUpdateDialog'
 import { linksForTask, onToolStatus, onWorkUpdate, showFailSense, stageChip, statusOf, TOOLS, type ToolLink, type WorkUpdate } from '../toolPorts'
 import { TaskEditor } from './TaskEditor'
 import { StickyNotes, stickyReserve } from './StickyNotes'
 import { loadTaskNotes } from '../taskNotes'
-import { isStale, loadPendingLinks, savePendingLinks, POLL_MS, type PendingLink } from '../pendingLinks'
+import {
+  isStale, isWorkStale, loadPendingLinks, loadPendingWork, pendingWorkKey, savePendingLinks, savePendingWork, POLL_MS,
+  type PendingLink, type PendingWork,
+} from '../pendingLinks'
+import { placementPatch } from '../taskPlacement'
 import {
   fetchMyTasks, fetchTaskDetails, fmtDate, fmtHours, hoursOf, isDone, loadCache, loadDetailsCache, saveCache,
   saveDetailsCache, taskLabels, updateTask, RouterError,
@@ -23,7 +28,14 @@ interface Props {
   onOpenSettings: () => void
 }
 
-interface WorkGroup { ref: WorkRef; kind: WorkKind; row?: WorkRow; tasks: PlannerTask[] }
+interface WorkGroup {
+  ref: WorkRef; kind: WorkKind; row?: WorkRow; tasks: PlannerTask[]
+  /** Added from the top bar; its first task has not arrived yet. */
+  waiting?: PendingWork
+}
+
+/** While a new work item waits for its first task, My Work re-reads Planner this often. */
+const TASK_POLL_MS = 15000
 
 /** Status pill colours, by what the status means rather than its exact words (each list has its own). */
 const statusStyle = (kind: WorkKind, status: string) =>
@@ -66,7 +78,14 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
   // Groups whose Task history is open.
   const [historyOpen, setHistoryOpen] = useState<Set<string>>(new Set())
   // "Log to STR / FIR / ADN" on a task without an id: the dialog, and rows waiting for their id.
-  const [creating, setCreating] = useState<{ task: PlannerTask; kind: WorkKind } | null>(null)
+  const [creating, setCreating] = useState<{ task?: PlannerTask; kind: WorkKind } | null>(null)
+  // Work items added from the top bar, until their first task arrives; and "+ Task" on a group.
+  const [pendingWork, setPendingWork] = useState<Map<string, PendingWork>>(loadPendingWork)
+  const [addingTask, setAddingTask] = useState<WorkGroup | null>(null)
+  const lastTaskPoll = useRef(0)
+  const resolving = useRef(new Set<string>())
+  // Tasks made with "+ Task" this session: never taken for a workflow's first task.
+  const madeHere = useRef(new Set<string>())
   const [links, setLinks] = useState<Map<string, PendingLink>>(loadPendingLinks)
   const [pollTick, setPollTick] = useState(0)
   // Tools started from a task: the open menu, the launch dialog, and a bump when a link is added.
@@ -82,6 +101,15 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
   dataRef.current = data
   const linksRef = useRef(links)
   linksRef.current = links
+  const pendingWorkRef = useRef(pendingWork)
+  pendingWorkRef.current = pendingWork
+
+  const putWork = (fn: (m: Map<string, PendingWork>) => void) => setPendingWork(cur => {
+    const next = new Map(cur)
+    fn(next)
+    savePendingWork(next)
+    return next
+  })
 
   const putLinks = (fn: (m: Map<string, PendingLink>) => void) => setLinks(cur => {
     const next = new Map(cur)
@@ -252,6 +280,72 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
     return () => clearTimeout(t)
   }, [links, pollTick, hasUrl, data]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  /**
+   * Work items added from the top bar: read the row until the list's workflow fills
+   * its id, then re-read Planner until the item's first task (made by another
+   * workflow) shows. That task then gets the bucket and labels picked (not TR).
+   */
+  const pollWork = async () => {
+    const active = [...pendingWorkRef.current.values()].filter(p => !isWorkStale(p))
+    const noKey = active.filter(p => !p.key)
+    const byKind = new Map<WorkKindId, PendingWork[]>()
+    for (const p of noKey) byKind.set(p.kind, [...(byKind.get(p.kind) ?? []), p])
+    await Promise.all([...byKind].map(async ([kindId, list]) => {
+      const kind = KIND[kindId]
+      let rows: WorkRow[]
+      try { rows = await fetchRowsByIds(flowUrl, kind, list.map(p => p.itemId)) } catch { return }
+      for (const row of rows) {
+        const ref = refFromKey(kind, row.key)
+        const p = list.find(x => x.itemId === row.Id)
+        if (!ref || !p) continue
+        // The wait for the first task starts now.
+        putWork(m => { m.set(pendingWorkKey(p), { ...p, key: ref.label, since: new Date().toISOString() }) })
+        setWorks(prev => {
+          const next = new Map(prev).set(ref.key, row)
+          if (dataRef.current) saveCache(dataRef.current, next)
+          return next
+        })
+      }
+    }))
+    if (active.some(p => p.key) && Date.now() - lastTaskPoll.current > TASK_POLL_MS) {
+      lastTaskPoll.current = Date.now()
+      await refresh()
+    }
+  }
+
+  useEffect(() => {
+    if (!hasUrl || ![...pendingWork.values()].some(p => !isWorkStale(p))) return
+    const t = setTimeout(async () => { await pollWork(); setPollTick(x => x + 1) }, POLL_MS)
+    return () => clearTimeout(t)
+  }, [pendingWork, pollTick, hasUrl]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A waiting work item whose first task is now in Planner: place that task, stop waiting.
+  useEffect(() => {
+    if (!data) return
+    for (const p of pendingWork.values()) {
+      const ref = p.key ? refFromKey(KIND[p.kind], p.key) : null
+      if (!ref || resolving.current.has(pendingWorkKey(p))) continue
+      const mine = data.tasks.filter(t => refFromTitle(t.title)?.key === ref.key && !madeHere.current.has(t.id))
+        .sort((a, b) => (a.createdDateTime ?? '').localeCompare(b.createdDateTime ?? ''))
+      if (!mine.length) continue
+      resolving.current.add(pendingWorkKey(p))
+      ;(async () => {
+        const first = mine[0]
+        const patch = p.kind !== 'TR' && p.bucketId ? placementPatch(first, { bucketId: p.bucketId, categories: p.categories ?? [] }) : null
+        if (patch) {
+          try {
+            await updateTask(flowUrl, first.id, patch)
+            patchTask(first.id, patch)
+          } catch (e) {
+            setError(`${ref.label}'s first task was not moved to the bucket and labels picked: ${e instanceof RouterError ? e.message : 'Planner did not answer.'} Use Edit task.`)
+          }
+        }
+        putWork(m => { m.delete(pendingWorkKey(p)) })
+        resolving.current.delete(pendingWorkKey(p))
+      })()
+    }
+  }, [data, pendingWork]) // eslint-disable-line react-hooks/exhaustive-deps
+
   const bucketName = useMemo(() => new Map((data?.buckets ?? []).map(b => [b.id, b.name])), [data])
 
   // Work-log groups first (tasks whose title carries an STR / ADN / TR / FIR id), one
@@ -277,13 +371,21 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
     for (const grp of g.values()) {
       grp.tasks = (data?.tasks ?? []).filter(t => refFromTitle(t.title)?.key === grp.ref.key).sort(byDue)
     }
+    // Added from the top bar, numbered, first task not here yet.
+    for (const p of pendingWork.values()) {
+      const kind = KIND[p.kind]
+      const ref = p.key ? refFromKey(kind, p.key) : null
+      if (!ref || g.has(ref.key)) continue
+      if (q && !`${ref.label} ${p.title}`.toLowerCase().includes(q)) continue
+      g.set(ref.key, { ref, kind, row: works.get(ref.key), tasks: [], waiting: p })
+    }
     const all = [...g.values()].sort((a, b) => b.ref.label.localeCompare(a.ref.label, undefined, { numeric: true }))
     return {
       sections: WORK_KINDS.map(kind => ({ kind, groups: all.filter(x => x.kind.id === kind.id) })).filter(x => x.groups.length),
       groupCount: all.length,
       others: [...rest.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([name, ts]) => ({ name, tasks: ts.sort(byDue) })),
     }
-  }, [data, works, query, bucketName])
+  }, [data, works, query, bucketName, pendingWork])
 
   /** Open in the main list: not done, or ticked but still inside its Undo window. */
   const inMain = (t: PlannerTask) => !isDone(t) || pending.get(t.id) === 100
@@ -500,6 +602,16 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
           </div>
         </div>
         <div className="flex-1" />
+        <div className="flex items-center rounded border border-slate-200 bg-white overflow-hidden" role="group" aria-label="Add a work item">
+          <span className="pl-2.5 pr-1.5 text-[11px] font-semibold text-slate-400">New</span>
+          {WORK_KINDS.map(k => (
+            <button key={k.id} onClick={() => setCreating({ kind: k })} disabled={!data}
+              title={`Add a ${k.listName} item`}
+              className="h-8 px-2.5 border-l border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+              + {k.id}
+            </button>
+          ))}
+        </div>
         <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Filter tasks"
           className="h-8 w-44 px-3 text-sm rounded border border-slate-200 bg-white focus:outline-none focus:border-slate-400" />
         <button onClick={refresh} disabled={loading}
@@ -515,6 +627,31 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
         <div className="mb-4 px-4 py-3 rounded border border-red-200 bg-red-50 text-sm text-red-700">{error}</div>
       )}
 
+      {/* Work items added from the top bar that have no number yet */}
+      {[...pendingWork.values()].filter(p => !p.key).map(p => {
+        const stale = isWorkStale(p)
+        const k = pendingWorkKey(p)
+        return (
+          <div key={k} className="mb-3 px-4 py-3 rounded-xl border border-dashed border-slate-300 bg-white flex flex-wrap items-center gap-3 text-xs">
+            <span className="font-mono font-bold text-slate-900">New {p.kind}</span>
+            <span className="text-slate-700 truncate flex-1 min-w-0">{p.title || KIND[p.kind].listName}</span>
+            {!stale ? (
+              <span className="font-semibold text-blue-600 flex items-center gap-1">
+                <svg className="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="3" strokeDasharray="40 20" /></svg>
+                waiting for its number
+              </span>
+            ) : (
+              <span className="font-semibold text-amber-700">
+                no number yet ·{' '}
+                <button type="button" onClick={() => putWork(m => { m.set(k, { ...p, since: new Date().toISOString() }) })} className="font-bold underline underline-offset-2">Check again</button>{' · '}
+                <a href={rowUrl(KIND[p.kind], p.itemId)} target="_blank" rel="noreferrer" className="font-bold underline underline-offset-2">Open row</a>{' · '}
+                <button type="button" onClick={() => putWork(m => { m.delete(k) })} className="font-bold underline underline-offset-2" title="Stop waiting; the row stays in SharePoint">Dismiss</button>
+              </span>
+            )}
+          </div>
+        )
+      })}
+
       {/* Work-log groups: STR, ADN, TR, FIR */}
       {sections.map(({ kind, groups }) => (
         <section key={kind.id} className="mb-8">
@@ -529,7 +666,8 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
               const shown = mine.filter(inMain)
               const done = history(mine)
               // A closed row with nothing open drops out of view (search still finds it).
-              if (!shown.length && closed && !searching) return null
+              if (!shown.length && closed && !searching && !g.waiting) return null
+              const waitStale = g.waiting ? isWorkStale(g.waiting) : false
               return (
                 <div key={g.ref.key} className="rounded-xl border border-slate-200 bg-slate-50/60">
                   <div className="px-4 py-3 flex flex-wrap items-start gap-3">
@@ -541,9 +679,9 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
                             {status}
                           </span>
                         )}
-                        {!row && <span className="text-[10px] text-slate-400">not found in the {kind.listName} list</span>}
+                        {!row && !g.waiting && <span className="text-[10px] text-slate-400">not found in the {kind.listName} list</span>}
                       </div>
-                      {row?.title && <div className="text-sm font-semibold text-slate-800 mt-1">{row.title}</div>}
+                      {(row?.title || g.waiting?.title) && <div className="text-sm font-semibold text-slate-800 mt-1">{row?.title || g.waiting?.title}</div>}
                       {row && (
                         <div className="text-[11px] text-slate-500 mt-1 flex flex-wrap gap-x-3">
                           {row.person?.Title && <span>{kind.id === 'STR' || kind.id === 'ADN' ? 'Proponent' : 'Engineer'}: {row.person.Title}</span>}
@@ -553,13 +691,19 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
                         </div>
                       )}
                     </div>
-                    {row && (
+                    {(row || (!closed && data)) && (
                       <div className="flex items-center gap-2 shrink-0">
-                        <a href={rowUrl(kind, row.Id)} target="_blank" rel="noreferrer"
+                        {!closed && data && (
+                          <button onClick={() => setAddingTask(g)} title={`Add a Planner task to ${g.ref.label}`}
+                            className="h-7 px-2.5 rounded border border-slate-300 bg-white text-[11px] font-bold text-slate-700 hover:bg-slate-100">
+                            + Task
+                          </button>
+                        )}
+                        {row && <a href={rowUrl(kind, row.Id)} target="_blank" rel="noreferrer"
                           className="h-7 px-2.5 flex items-center rounded text-[11px] font-semibold text-slate-500 hover:text-slate-800 hover:bg-white border border-transparent hover:border-slate-200">
                           Open row
-                        </a>
-                        {!closed && (
+                        </a>}
+                        {row && !closed && (
                           <>
                             <button onClick={() => setDialog({ group: g, mode: 'log' })}
                               className="h-7 px-2.5 rounded border border-slate-300 bg-white text-[11px] font-bold text-slate-700 hover:bg-slate-100">
@@ -576,7 +720,23 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
                   </div>
                   <div className="px-3 pb-3 space-y-2">
                     {shown.map(t => renderTask(t, true))}
-                    {shown.length === 0 && (
+                    {shown.length === 0 && g.waiting && (
+                      <div className="px-2 text-xs flex items-center gap-1.5">
+                        {!waitStale ? (
+                          <span className="text-blue-600 font-semibold flex items-center gap-1">
+                            <svg className="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="3" strokeDasharray="40 20" /></svg>
+                            Waiting for the workflow's first task…
+                          </span>
+                        ) : (
+                          <span className="text-amber-700 font-semibold">
+                            The workflow has not added a task yet ·{' '}
+                            <button type="button" onClick={() => { const w = g.waiting!; putWork(m => { m.set(pendingWorkKey(w), { ...w, since: new Date().toISOString() }) }) }} className="font-bold underline underline-offset-2">Check again</button>{' · '}
+                            <button type="button" onClick={() => { const w = g.waiting!; putWork(m => { m.delete(pendingWorkKey(w)) }) }} className="font-bold underline underline-offset-2">Dismiss</button>
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {shown.length === 0 && !g.waiting && (
                       <div className="px-2 text-xs text-slate-400">All tasks of this {kind.id} are complete.</div>
                     )}
                     {renderHistory(`work:${g.ref.key}`, done, true)}
@@ -673,16 +833,47 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
 
       {creating && (
         <CreateWorkDialog
-          key={creating.task.id}
+          key={creating.task?.id ?? `new:${creating.kind.id}`}
           flowUrl={flowUrl}
           kind={creating.kind}
           task={creating.task}
+          data={data}
           loadDetails={loadDetails}
           onClose={() => setCreating(null)}
-          onCreated={itemId => {
-            const taskId = creating.task.id
+          onCreated={(itemId, made) => {
             const kind = creating.kind.id
-            putLinks(m => { m.set(taskId, { taskId, kind, itemId, since: new Date().toISOString() }) })
+            const since = new Date().toISOString()
+            const task = creating.task
+            if (task) {
+              putLinks(m => { m.set(task.id, { taskId: task.id, kind, itemId, since }) })
+            } else {
+              const p: PendingWork = {
+                kind, itemId, title: made.title, since,
+                bucketId: made.placement?.bucketId || undefined, categories: made.placement?.categories,
+              }
+              putWork(m => { m.set(pendingWorkKey(p), p) })
+            }
+          }}
+        />
+      )}
+
+      {addingTask && data && (
+        <AddTaskDialog
+          key={addingTask.ref.key}
+          flowUrl={flowUrl}
+          data={data}
+          kind={addingTask.kind}
+          workRef={addingTask.ref}
+          tasks={addingTask.tasks}
+          onClose={() => setAddingTask(null)}
+          onCreated={t => {
+            madeHere.current.add(t.id)
+            setData(cur => {
+              if (!cur) return cur
+              const next = { ...cur, tasks: [...cur.tasks.filter(x => x.id !== t.id), t] }
+              saveCache(next, works)
+              return next
+            })
           }}
         />
       )}
