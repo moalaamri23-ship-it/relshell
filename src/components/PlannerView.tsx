@@ -22,6 +22,13 @@ import {
   fetchRowsByIds, fetchWorkRows, isClosed, kindForBucket, refFromKey, refFromTitle, rowUrl, titleWithoutRef, KIND, WORK_KINDS,
   type WorkKind, type WorkKindId, type WorkRef, type WorkRow,
 } from '../workLogs'
+import { FilterCapsule } from './FilterCapsule'
+import {
+  EMPTY_FILTERS, activeFilterCount, buildBucketOptions, buildLabelOptions, buildWorkStatusOptions,
+  hasActiveTaskFilters, hasActiveWorkItemOnlyFilters, isTaskOverdue, matchesTaskFilters, matchesWorkItemFilters,
+  shouldRevealCompleted, taskStatusOf,
+  type FilterCategory, type TaskStatusOption, type WorkFilters, type WorkTypeOption,
+} from '../workFilters'
 
 interface Props {
   flowUrl: string
@@ -60,6 +67,9 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
+  const [filters, setFilters] = useState<WorkFilters>(EMPTY_FILTERS)
+  const [filterOpen, setFilterOpen] = useState(false)
+  const [filterCategory, setFilterCategory] = useState<FilterCategory | null>(null)
   const [details, setDetails] = useState<Map<string, TaskDetails | null>>(loadDetailsCache)
   // Details fetched fresh this session; cached ones show at once and refresh quietly once.
   const fresh = useRef(new Set<string>())
@@ -352,49 +362,119 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
 
   const bucketName = useMemo(() => new Map((data?.buckets ?? []).map(b => [b.id, b.name])), [data])
 
-  // Work-log groups first (tasks whose title carries an STR / ADN / TR / FIR id), one
-  // section per log, then the rest by bucket. Every task is placed; each group then
-  // splits into open tasks and its Task history.
-  const { sections, others, groupCount } = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    const visible = (data?.tasks ?? [])
-      .filter(t => !q || t.title.toLowerCase().includes(q))
-    const g = new Map<string, WorkGroup>()
-    const rest = new Map<string, PlannerTask[]>()
-    for (const t of visible) {
-      const ref = refFromTitle(t.title)
-      if (ref) {
-        const cur = g.get(ref.key) ?? { ref, kind: KIND[ref.kind], row: works.get(ref.key), tasks: [] }
-        g.set(ref.key, cur)
-      } else {
-        const b = bucketName.get(t.bucketId ?? '') ?? 'No bucket'
-        rest.set(b, [...(rest.get(b) ?? []), t])
-      }
-    }
-    // A group keeps every task of its row (open and done) for the dialogs.
-    for (const grp of g.values()) {
-      grp.tasks = (data?.tasks ?? []).filter(t => refFromTitle(t.title)?.key === grp.ref.key).sort(byDue)
-    }
-    // Added from the top bar, numbered, first task not here yet.
-    for (const p of pendingWork.values()) {
-      const kind = KIND[p.kind]
-      const ref = p.key ? refFromKey(kind, p.key) : null
-      if (!ref || g.has(ref.key)) continue
-      if (q && !`${ref.label} ${p.title}`.toLowerCase().includes(q)) continue
-      g.set(ref.key, { ref, kind, row: works.get(ref.key), tasks: [], waiting: p })
-    }
-    const all = [...g.values()].sort((a, b) => b.ref.label.localeCompare(a.ref.label, undefined, { numeric: true }))
-    return {
-      sections: WORK_KINDS.map(kind => ({ kind, groups: all.filter(x => x.kind.id === kind.id) })).filter(x => x.groups.length),
-      groupCount: all.length,
-      others: [...rest.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([name, ts]) => ({ name, tasks: ts.sort(byDue) })),
-    }
-  }, [data, works, query, bucketName, pendingWork])
-
   /** Open in the main list: not done, or ticked but still inside its Undo window. */
   const inMain = (t: PlannerTask) => !isDone(t) || pending.get(t.id) === 100
   const history = (ts: PlannerTask[]) => ts.filter(t => !inMain(t)).sort(byCompleted)
   const searching = query.trim() !== ''
+  const filterCount = activeFilterCount(filters)
+  const isFiltering = searching || filterCount > 0
+  const revealCompleted = shouldRevealCompleted(filters, query)
+
+  // Unfiltered index of all work groups & standalone tasks (used for facet counts and dialogs).
+  const { allGroups, allStandalone } = useMemo(() => {
+    const g = new Map<string, WorkGroup>()
+    const standalone: PlannerTask[] = []
+    for (const t of data?.tasks ?? []) {
+      const ref = refFromTitle(t.title)
+      if (ref) {
+        const cur = g.get(ref.key) ?? { ref, kind: KIND[ref.kind], row: works.get(ref.key), tasks: [] }
+        cur.tasks.push(t)
+        g.set(ref.key, cur)
+      } else {
+        standalone.push(t)
+      }
+    }
+    for (const grp of g.values()) grp.tasks.sort(byDue)
+    for (const p of pendingWork.values()) {
+      const kind = KIND[p.kind]
+      const ref = p.key ? refFromKey(kind, p.key) : null
+      if (!ref || g.has(ref.key)) continue
+      g.set(ref.key, { ref, kind, row: works.get(ref.key), tasks: [], waiting: p })
+    }
+    return {
+      allGroups: [...g.values()].sort((a, b) => b.ref.label.localeCompare(a.ref.label, undefined, { numeric: true })),
+      allStandalone: standalone,
+    }
+  }, [data, works, pendingWork])
+
+  // Live counts & option lists for the morphing filter capsule.
+  const wiTypeCounts = useMemo(() => {
+    const counts: Record<WorkTypeOption, number> = { STR: 0, ADN: 0, TR: 0, FIR: 0, STANDALONE: 0 }
+    for (const grp of allGroups) {
+      const closed = isClosed(grp.kind, grp.row?.status)
+      if (filters.wiStatusScope === 'open' && closed && !grp.tasks.some(t => !isDone(t)) && !grp.waiting) continue
+      if (filters.wiStatusScope === 'closed' && !closed) continue
+      counts[grp.kind.id]++
+    }
+    counts.STANDALONE = allStandalone.filter(t => !isDone(t)).length || allStandalone.length
+    return counts
+  }, [allGroups, allStandalone, filters.wiStatusScope])
+
+  const wiStatusOptions = useMemo(
+    () => buildWorkStatusOptions(allGroups, filters.wiTypes, filters.wiStatusScope),
+    [allGroups, filters.wiTypes, filters.wiStatusScope],
+  )
+  const labelOptions = useMemo(() => buildLabelOptions(data), [data])
+  const bucketOptions = useMemo(() => buildBucketOptions(data), [data])
+  const taskStatusCounts = useMemo(() => {
+    const counts: Record<TaskStatusOption, number> = { 'not-started': 0, 'in-progress': 0, overdue: 0, completed: 0 }
+    for (const t of data?.tasks ?? []) {
+      counts[taskStatusOf(t)]++
+      if (isTaskOverdue(t)) counts.overdue++
+    }
+    return counts
+  }, [data])
+
+  // Work-log groups first (tasks whose title carries an STR / ADN / TR / FIR id), one
+  // section per log, then standalone tasks by bucket. Each group keeps all of its tasks
+  // in `grp.tasks` (for dialogs) alongside the filter-matched slice in `matchedTasks`.
+  const { sections, others, groupCount, matchedTaskCount } = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const hasTaskF = hasActiveTaskFilters(filters)
+    const filteredGroups: (WorkGroup & { matchedTasks: PlannerTask[] })[] = []
+
+    for (const grp of allGroups) {
+      const headerHit = !q || [grp.ref.label, grp.row?.key, grp.row?.title, grp.row?.person?.Title, grp.waiting?.title]
+        .some(v => !!v && v.toLowerCase().includes(q))
+      const matched = grp.tasks.filter(t =>
+        matchesTaskFilters(t, filters) && (headerHit || t.title.toLowerCase().includes(q)),
+      )
+      const hasOpen = matched.some(t => !isDone(t) || pending.get(t.id) === 100)
+      if (!matchesWorkItemFilters(grp.kind, grp.row, filters, { hasOpenTasks: hasOpen, hasWaiting: !!grp.waiting, revealCompleted })) {
+        continue
+      }
+      if (hasTaskF && matched.length === 0) continue
+      if (q && !headerHit && matched.length === 0) continue
+      filteredGroups.push({ ...grp, matchedTasks: matched })
+    }
+
+    const rest = new Map<string, PlannerTask[]>()
+    const allowStandalone = !hasActiveWorkItemOnlyFilters(filters) &&
+      (filters.wiTypes.length === 0 || filters.wiTypes.includes('STANDALONE'))
+    if (allowStandalone) {
+      for (const t of allStandalone) {
+        const b = bucketName.get(t.bucketId ?? '') ?? 'No bucket'
+        if (q && !t.title.toLowerCase().includes(q) && !b.toLowerCase().includes(q)) continue
+        if (!matchesTaskFilters(t, filters)) continue
+        rest.set(b, [...(rest.get(b) ?? []), t])
+      }
+    }
+
+    const visibleOthers = [...rest.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, ts]) => ({ name, tasks: ts.sort(byDue) }))
+      .filter(b => b.tasks.some(t => !isDone(t) || pending.get(t.id) === 100) || (revealCompleted && b.tasks.length > 0))
+
+    const taskTotal = filteredGroups.reduce((n, g) => n + g.matchedTasks.length, 0) +
+      visibleOthers.reduce((n, b) => n + b.tasks.length, 0)
+
+    return {
+      sections: WORK_KINDS.map(kind => ({ kind, groups: filteredGroups.filter(x => x.kind.id === kind.id) })).filter(x => x.groups.length),
+      groupCount: filteredGroups.length,
+      others: visibleOthers,
+      matchedTaskCount: taskTotal,
+    }
+  }, [allGroups, allStandalone, query, filters, bucketName, pending, revealCompleted])
 
   const openCount = (data?.tasks ?? []).filter(t => !isDone(t)).length
 
@@ -574,7 +654,7 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
   /** The quiet "Task history (n)" fold at the foot of a group. */
   const renderHistory = (key: string, done: PlannerTask[], inGroup: boolean) => {
     if (!done.length) return null
-    const isOpen = historyOpen.has(key) || searching
+    const isOpen = historyOpen.has(key) || revealCompleted
     return (
       <div className="pt-1">
         <button type="button"
@@ -595,29 +675,62 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
   return (
     <div className="w-full max-w-4xl mx-auto px-6 pb-12">
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-3 mb-5">
+      <div className={`flex flex-wrap items-center gap-3 ${filterOpen || filterCount > 0 ? 'mb-3' : 'mb-5'}`}>
         <div>
           <div className="text-xs font-bold uppercase tracking-wide text-slate-400">
             {data?.plan?.name || 'Management Platform'}
           </div>
           <div className="text-sm text-slate-600">
-            {data ? `${openCount} open task${openCount === 1 ? '' : 's'}` : 'Loading your tasks…'}
+            {!data ? 'Loading your tasks…' : isFiltering ? (
+              <>
+                <span className="font-semibold text-slate-900">
+                  {groupCount > 0 ? `${groupCount} work item${groupCount === 1 ? '' : 's'} · ` : ''}
+                  {matchedTaskCount} task{matchedTaskCount === 1 ? '' : 's'}
+                </span>
+                <span className="text-slate-400"> (of {openCount} open)</span>
+              </>
+            ) : (
+              `${openCount} open task${openCount === 1 ? '' : 's'}`
+            )}
             {data?.fetchedAt && <span className="text-slate-400"> · updated {new Date(data.fetchedAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</span>}
           </div>
         </div>
         <div className="flex-1" />
         <div className="flex items-center rounded border border-slate-200 bg-white overflow-hidden" role="group" aria-label="Add a work item">
-          <span className="pl-2.5 pr-1.5 text-[11px] font-semibold text-slate-400">New</span>
-          {WORK_KINDS.map(k => (
+          {WORK_KINDS.map((k, i) => (
             <button key={k.id} onClick={() => setCreating({ kind: k })} disabled={!data}
               title={`Add a ${k.listName} item`}
-              className="h-8 px-2.5 border-l border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+              className={`h-8 px-2.5 ${i > 0 ? 'border-l border-slate-200' : ''} text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50`}>
               + {k.id}
             </button>
           ))}
         </div>
-        <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Filter tasks"
-          className="h-8 w-44 px-3 text-sm rounded border border-slate-200 bg-white focus:outline-none focus:border-slate-400" />
+        <button type="button"
+          onClick={() => {
+            if (filterOpen) { setFilterOpen(false) }
+            else { setFilterCategory(null); setFilterOpen(true) }
+          }}
+          aria-expanded={filterOpen}
+          title="Filter work items and tasks"
+          className={`h-8 px-3 rounded-full border text-xs font-semibold flex items-center gap-1.5 transition ${
+            filterOpen
+              ? 'bg-slate-900 border-slate-900 text-white'
+              : filterCount > 0
+                ? 'bg-white border-blue-300 text-slate-900 hover:bg-blue-50/50'
+                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+          }`}>
+          <svg className={`w-3.5 h-3.5 ${filterOpen ? 'text-white' : filterCount > 0 ? 'text-blue-600' : 'text-slate-400'}`} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
+            <path d="M2.5 3.5h11L9.5 8.2v3.6l-3 1.2V8.2L2.5 3.5z" />
+          </svg>
+          <span>Filter</span>
+          {filterCount > 0 && (
+            <span className={`min-w-[16px] h-4 px-1 rounded-full text-[10px] font-bold flex items-center justify-center ${
+              filterOpen ? 'bg-blue-500 text-white' : 'bg-blue-600 text-white'
+            }`}>{filterCount}</span>
+          )}
+        </button>
+        <input value={query} onChange={e => setQuery(e.target.value)} placeholder="Search…"
+          className="h-8 w-40 px-3 text-sm rounded border border-slate-200 bg-white focus:outline-none focus:border-slate-400" />
         <button onClick={refresh} disabled={loading}
           className="h-8 px-3 flex items-center gap-1.5 rounded border border-slate-200 bg-white text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-60">
           <svg className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -626,6 +739,22 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
           {loading ? 'Loading' : 'Refresh'}
         </button>
       </div>
+
+      {/* Morphing iPhone Camera-style Filter Capsule + Quiet Active Chips */}
+      <FilterCapsule
+        open={filterOpen}
+        activeCategory={filterCategory}
+        onSelectCategory={cat => { setFilterCategory(cat); if (cat !== null) setFilterOpen(true) }}
+        onClose={() => setFilterOpen(false)}
+        filters={filters}
+        onChange={setFilters}
+        data={data}
+        wiTypeCounts={wiTypeCounts}
+        wiStatusOptions={wiStatusOptions}
+        labelOptions={labelOptions}
+        bucketOptions={bucketOptions}
+        taskStatusCounts={taskStatusCounts}
+      />
 
       {error && (
         <div className="mb-4 px-4 py-3 rounded border border-red-200 bg-red-50 text-sm text-red-700">{error}</div>
@@ -665,12 +794,11 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
               const row = g.row
               const status = row?.status ?? ''
               const closed = isClosed(kind, status)
-              const q = query.trim().toLowerCase()
-              const mine = q ? g.tasks.filter(t => t.title.toLowerCase().includes(q)) : g.tasks
+              const mine = g.matchedTasks
               const shown = mine.filter(inMain)
               const done = history(mine)
-              // A closed row with nothing open drops out of view (search still finds it).
-              if (!shown.length && closed && !searching && !g.waiting) return null
+              const partialTasks = mine.length < g.tasks.length
+              const onlyCompletedRequested = filters.taskStatuses.length > 0 && filters.taskStatuses.every(s => s === 'completed')
               const waitStale = g.waiting ? isWorkStale(g.waiting) : false
               return (
                 <div key={g.ref.key} className="rounded-xl border border-slate-200 bg-slate-50/60">
@@ -681,6 +809,11 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
                         {status && (
                           <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${statusStyle(kind, status)}`}>
                             {status}
+                          </span>
+                        )}
+                        {partialTasks && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-slate-200/70 text-[10px] font-semibold text-slate-600 tabular-nums">
+                            {mine.length} / {g.tasks.length} tasks
                           </span>
                         )}
                         {!row && !g.waiting && <span className="text-[10px] text-slate-400">not found in the {kind.listName} list</span>}
@@ -740,8 +873,10 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
                         )}
                       </div>
                     )}
-                    {shown.length === 0 && !g.waiting && (
-                      <div className="px-2 text-xs text-slate-400">All tasks of this {kind.id} are complete.</div>
+                    {shown.length === 0 && !g.waiting && !onlyCompletedRequested && (
+                      <div className="px-2 text-xs text-slate-400">
+                        {done.length > 0 ? `All matching tasks of this ${kind.id} are complete.` : `All tasks of this ${kind.id} are complete.`}
+                      </div>
                     )}
                     {renderHistory(`work:${g.ref.key}`, done, true)}
                   </div>
@@ -756,8 +891,6 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
       {others.map(b => {
         const shown = b.tasks.filter(inMain)
         const done = history(b.tasks)
-        // A bucket with nothing open shows only while searching.
-        if (!shown.length && !searching) return null
         return (
           <section key={b.name} className="mb-6">
             <h2 className="text-xs font-bold uppercase tracking-wide text-slate-400 mb-3">{b.name}</h2>
@@ -769,9 +902,15 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
         )
       })}
 
-      {data && (searching ? groupCount === 0 && others.length === 0 : !data.tasks.some(inMain)) && (
-        <div className="text-center text-sm text-slate-400 mt-16">
-          {searching ? 'No task matches the filter.' : 'No open tasks. Nice.'}
+      {data && (isFiltering ? groupCount === 0 && others.length === 0 : !data.tasks.some(inMain) && groupCount === 0) && (
+        <div className="text-center text-sm text-slate-400 mt-16 space-y-2">
+          <div>{isFiltering ? 'No work item or task matches the active filters.' : 'No open tasks. Nice.'}</div>
+          {filterCount > 0 && (
+            <button type="button" onClick={() => setFilters(EMPTY_FILTERS)}
+              className="text-xs font-semibold text-slate-600 underline underline-offset-2 hover:text-slate-900">
+              Reset filters
+            </button>
+          )}
         </div>
       )}
 
