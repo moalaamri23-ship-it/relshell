@@ -163,12 +163,34 @@ export const boardColumns = ({ groupBy, data, tasks, groups, inMain, filtering, 
     cols.push(col('label:none', 'No label', none, null, { tone: 'muted' }))
   }
 
-  return filtering || groupBy === 'work' ? cols.filter(c => c.open.length || c.done.length) : cols.filter(c => c.id !== 'label:none' || c.open.length || c.done.length)
+  const shown = filtering || groupBy === 'work' ? cols.filter(c => c.open.length || c.done.length) : cols.filter(c => c.id !== 'label:none' || c.open.length || c.done.length)
+  return sortColumns(shown, groupBy)
+}
+
+/** Status and Due date keep a fixed order; the rest are sorted by how full they are. */
+const FIXED_ORDER: Partial<Record<GroupBy, string[]>> = {
+  status: ['status:in-progress', 'status:not-started', 'status:done'],
+  due: ['due:today', 'due:tomorrow', 'due:week', 'due:next', 'due:later', 'due:overdue', 'due:none'],
+}
+
+/**
+ * Bucket, Work item, Label: most open cards first, then most completed, then by
+ * name; the "No …" columns after those, and empty columns last, by name.
+ */
+export const sortColumns = (cols: BoardColumn[], groupBy: GroupBy): BoardColumn[] => {
+  const fixed = FIXED_ORDER[groupBy]
+  if (fixed) return [...cols].sort((a, b) => fixed.indexOf(a.id) - fixed.indexOf(b.id))
+  const rank = (c: BoardColumn) => (!c.open.length && !c.done.length ? 2 : c.id.endsWith(':none') ? 1 : 0)
+  return [...cols].sort((a, b) =>
+    rank(a) - rank(b)
+    || b.open.length - a.open.length
+    || b.done.length - a.done.length
+    || a.title.localeCompare(b.title, undefined, { sensitivity: 'base', numeric: true }))
 }
 
 // ── Which work items a column's new task may join ───────────────────────────
 
-const LABEL_KIND = (data: PlannerData, slot: string): WorkKindId | null => {
+export const LABEL_KIND = (data: PlannerData, slot: string): WorkKindId | null => {
   const name = (data.categories[slot] ?? '').trim().toLowerCase()
   for (const [k, names] of Object.entries(KIND_LABELS) as [WorkKindId, string[]][]) {
     if (names.some(n => n.toLowerCase() === name)) return k
@@ -201,4 +223,28 @@ export const workChoices = (lock: ColumnLock, data: PlannerData, groups: BoardGr
   }
   const seen = new Set<string>()
   return [...first.filter(g => fit.includes(g) || !lock.slots?.length), ...fit].filter(g => (seen.has(g.ref.key) ? false : (seen.add(g.ref.key), true)))
+}
+
+/**
+ * Kinds a new work item may be created as from this column ("Create a new STR").
+ * The first task the list's workflow makes is then placed by the column. A bucket
+ * of one kind → that kind; a TR bucket → STR / ADN (a new TR makes its own bucket);
+ * a label → its kind; Status and Due date columns → any kind. Never from a Work item column.
+ */
+export const newKinds = (lock: ColumnLock, data: PlannerData): WorkKindId[] => {
+  if (lock.workKey) return []
+  let kinds: WorkKindId[] = ['STR', 'ADN', 'FIR', 'TR']
+  if (lock.bucketId) {
+    const name = data.buckets.find(b => b.id === lock.bucketId)?.name ?? ''
+    const kind = kindForBucket(name)?.id ?? (/vibration\s+condition/i.test(name) ? 'FIR' : null)
+    if (refFromTitle(name)?.kind === 'TR') kinds = ['STR', 'ADN']
+    else if (kind) kinds = [kind]
+    // Any other bucket can take any kind but TR, whose workflow makes its own bucket.
+    else kinds = ['STR', 'ADN', 'FIR']
+  }
+  if (lock.slots?.length) {
+    const fromLabels = lock.slots.map(s => LABEL_KIND(data, s)).filter((k): k is WorkKindId => !!k)
+    if (fromLabels.length) kinds = kinds.filter(k => fromLabels.includes(k))
+  }
+  return kinds
 }

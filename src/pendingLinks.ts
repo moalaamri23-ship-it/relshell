@@ -52,6 +52,12 @@ export interface PendingWork {
   key?: string
   bucketId?: string
   categories?: string[]
+  /** From a board column's "Create a new …": written on the first task too. */
+  startDateTime?: string | null
+  dueDateTime?: string | null
+  percentComplete?: number
+  /** The column it was created from, for the waiting note. */
+  column?: string
 }
 
 const WORK_KEY = 'reliability-hub-pending-work'

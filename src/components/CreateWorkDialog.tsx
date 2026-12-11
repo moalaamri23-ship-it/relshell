@@ -20,6 +20,12 @@ interface Props {
   onClose: () => void
   /** The row was created; its id comes later from the list's workflow. */
   onCreated: (itemId: number, made: { title: string; placement?: Placement }) => void
+  /** From a board column's "Create a new …": the first task's place, and what the column fixes. */
+  initialPlace?: Placement
+  lockBucket?: boolean
+  lockedSlots?: string[]
+  /** The board column, named in the header and the note. */
+  columnTitle?: string
 }
 
 type Values = Record<string, string>
@@ -92,13 +98,17 @@ const hiddenDefaultValue = (f: WorkField): unknown => {
  * MailTips and can be changed via the SharePoint directory people picker.
  * Nothing is written until the engineer reviews the values and clicks Create.
  */
-export const CreateWorkDialog = ({ flowUrl, kind, task, data, loadDetails, onClose, onCreated }: Props) => {
+export const CreateWorkDialog = ({ flowUrl, kind, task, data, loadDetails, onClose, onCreated, initialPlace, lockBucket, lockedSlots, columnTitle }: Props) => {
   // From the top bar the first task is made by the list's workflow; the bucket and
   // labels picked here go on it once it shows (TR: its own bucket and team label).
   // The label starts empty: the engineer picks it (FIR: Mechanical Corrective or Routine
   // Vibration, which also sets the bucket). TR: label only, the workflow makes the bucket.
   const [place, setPlace] = useState<Placement | null>(() =>
-    !task && data ? { bucketId: kind.id === 'TR' ? '' : placementFor(data, kind.id, null, []).bucketId, categories: [] } : null)
+    !task && data
+      ? initialPlace
+        ? { bucketId: kind.id === 'TR' ? '' : initialPlace.bucketId || placementFor(data, kind.id, null, []).bucketId, categories: initialPlace.categories }
+        : { bucketId: kind.id === 'TR' ? '' : placementFor(data, kind.id, null, []).bucketId, categories: [] }
+      : null)
   const [schema, setSchema] = useState<WorkSchema | null>(null)
   const [details, setDetails] = useState<TaskDetails | null>(null)
   const [values, setValues] = useState<Values>({})
@@ -354,7 +364,7 @@ export const CreateWorkDialog = ({ flowUrl, kind, task, data, loadDetails, onClo
       <div className="fixed inset-x-0 top-[6vh] mx-auto z-50 w-[min(860px,calc(100vw-32px))] max-h-[88vh] flex flex-col rounded-xl bg-white shadow-2xl border border-slate-200 animate-enter">
         <div className="px-5 py-4 border-b border-slate-100 flex items-start gap-3">
           <div className="flex-1 min-w-0">
-            <div className="text-[11px] font-bold uppercase tracking-wide text-slate-400">{task ? `Log to ${kind.id} · ` : ''}new {kind.listName} item</div>
+            <div className="text-[11px] font-bold uppercase tracking-wide text-slate-400">{task ? `Log to ${kind.id} · ` : ''}new {kind.listName} item{columnTitle ? ` · for ${columnTitle}` : ''}</div>
             <div className="text-sm font-semibold text-slate-900 truncate">{task?.title ?? (values[c.subject]?.trim() || `New ${kind.id}`)}</div>
           </div>
           <button onClick={onClose} disabled={busy === 'save'} className="text-slate-400 hover:text-slate-700 text-lg leading-none px-1">×</button>
@@ -399,6 +409,7 @@ export const CreateWorkDialog = ({ flowUrl, kind, task, data, loadDetails, onClo
                 <div className="rounded-lg border border-slate-200 bg-slate-50/60 px-3 py-3">
                   <div className="text-xs font-bold text-slate-700 mb-2">First Planner task <span className="font-normal text-slate-400">· made by the workflow, then moved here</span></div>
                   <PlacementFields data={data} kind={kind.id} value={place} onChange={setPlace} labelRequired
+                    lockBucket={lockBucket && kind.id !== 'TR'} lockedSlots={lockedSlots}
                     bucketNote={kind.id === 'TR' ? 'The TR workflow makes the bucket (TR id + title) with the first task.' : undefined} />
                 </div>
               )}

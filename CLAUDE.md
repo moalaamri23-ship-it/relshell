@@ -205,9 +205,14 @@ active plan (Management Platform 2026, TPR team) through router task `planner` (
 - **View: List / Board** (`ViewCapsule.tsx`, `src/boardView.ts`): a **View** button beside Filter opens the same
   morphing strip: Layout (List / Board) and Group by (Bucket, Work item, Status, Due date, Label); picking a grouping
   switches to the board. Kept on this device (`localStorage["reliability-hub-board-view"]`). The board shows the same
-  filtered tasks as the list, one 300 px column per group, cards rendered by the list's `renderTask` (all actions
-  work), completed tasks in each column's Task history fold (Status: a Done column). Not grouped by work item, a card
-  carries a tag `<id> · status · title`; clicking it switches to Work item and brings that column in. **The opened
+  filtered tasks as the list, one 300 px column per group, with a **compact card** (`renderTask` with `colKey`: title on
+  its own lines, then date · hours · progress, then labels, then chips; one sticky note shown) and every action of the
+  list card; completed tasks in each column's Task history fold (Status: a Done column). Not grouped by work item, a
+  column's cards sit in a **box per work item** (`renderNested`: id, status, title, its own **+ Task**; clicking the id
+  switches to Work item and brings that column in); tasks without one follow unboxed. **Column order**
+  (`sortColumns`): Status In progress → Not started → Done; Due date Today → Tomorrow → This week → Next week → Later
+  → Overdue → No due date; Bucket / Work item / Label: most open cards, then most completed, then name; "No …"
+  columns after those, empty columns last by name. **The opened
   card keeps its place on screen** when the layout or grouping changes (`changeView` measures `[data-task-id]` before,
   a layout effect scrolls the board sideways and the page vertically after; end spacers let the first / last column
   still line up; a card hidden by a filter shows a note). Hovering the board's left / right edge scrolls it. View
@@ -220,6 +225,13 @@ active plan (Management Platform 2026, TPR team) through router task `planner` (
   Next week / Later), progress (Not started / In progress, written with `task_update` after `task_create`). Labels
   start empty and are required; Status columns also require start and due. No "+" on Done, Overdue, No work item,
   No label, No bucket or closed rows. A work item group's own "+ Task" keeps its defaults (one choice, no lock).
+- **Create a new STR / ADN / FIR / TR from a column** (`newKinds` in boardView): under the work-item picker. Kinds:
+  bucket of one kind → that kind; TR bucket → STR / ADN; other buckets → STR / ADN / FIR (a new TR makes its own
+  bucket); label → its kind; Status / Due → any. Disabled until the column's dates are set. Opens `CreateWorkDialog`
+  with the column's bucket (locked), labels and title (`initialPlace`, `lockBucket`, `lockedSlots`, `columnTitle`);
+  `PendingWork` also keeps `startDateTime`, `dueDateTime`, `percentComplete`, `column`, and once the workflow's first
+  task shows they are written with its bucket and labels in one `task_update`. The waiting strip reads "Awaiting ID
+  from the <list> list · first task goes to <column>".
 - **Top-bar + STR / ADN / FIR / TR**: the first task's label starts empty and is required (FIR: Mechanical
   Corrective or Routine Vibration, which also sets the bucket). TR: label only; the TR workflow makes the bucket, and
   the picked label replaces the workflow's on its first task.

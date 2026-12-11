@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { createTask, today, updateTask, updateTaskDetails, RouterError, type PlannerData, type PlannerTask } from '../planner'
 import { pairSlots, placementFor, type Placement } from '../taskPlacement'
 import type { BoardGroup, ColumnLock } from '../boardView'
+import { KIND, type WorkKind } from '../workLogs'
 import { PlacementFields } from './PlacementFields'
 
 interface Props {
@@ -18,6 +19,18 @@ interface Props {
   columnTitle?: string
   onClose: () => void
   onCreated: (task: PlannerTask) => void
+  /** Kinds a new work item may be created as from this column (none: no offer). */
+  newKinds?: WorkKind['id'][]
+  /** "Create a new STR": hand over to the work item form with what this dialog holds. */
+  onCreateWork?: (kind: WorkKind, carry: NewWorkCarry) => void
+}
+
+/** What the column's task dialog passes to the new work item's first task. */
+export interface NewWorkCarry {
+  place: Placement
+  startDateTime?: string | null
+  dueDateTime?: string | null
+  percentComplete?: number
 }
 
 const cls = 'w-full px-3 py-1.5 text-sm rounded border border-slate-200 focus:outline-none focus:border-slate-400 bg-white'
@@ -34,7 +47,7 @@ const fmtDay = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString('en-G
  * and the labels start empty and are required (FIR: Mechanical Corrective or Routine
  * Vibration, which also picks the bucket). A Status column requires every field.
  */
-export const AddTaskDialog = ({ flowUrl, data, choices, lock, columnTitle, onClose, onCreated }: Props) => {
+export const AddTaskDialog = ({ flowUrl, data, choices, lock, columnTitle, onClose, onCreated, newKinds = [], onCreateWork }: Props) => {
   const fromColumn = !!lock
   const [pick, setPick] = useState<string>(choices.length === 1 ? choices[0].ref.key : '')
   const group = choices.find(g => g.ref.key === pick)
@@ -83,6 +96,20 @@ export const AddTaskDialog = ({ flowUrl, data, choices, lock, columnTitle, onClo
     return n
   }, [group, title, place, fromColumn, lock, start, due, dueLock, dueExact])
   const ok = needs.length === 0
+
+  // A new work item instead: its first task takes the column's bucket / labels / dates.
+  const dateNeeds = needs.filter(n => n.includes('date') || n.includes('start'))
+  const createWork = (k: WorkKind) => {
+    if (!onCreateWork || dateNeeds.length) return
+    // Labels: the column's, plus any picked here for an item of the same kind.
+    const picked = group?.kind.id === k.id ? place.categories : []
+    onCreateWork(k, {
+      place: { bucketId: lock?.bucketId ?? '', categories: [...new Set([...(lock?.slots ?? []), ...picked])] },
+      ...(start ? { startDateTime: iso(start) } : {}),
+      ...(dueLock || lock?.strict || due ? { dueDateTime: iso(due) } : {}),
+      ...(lock?.percent ? { percentComplete: lock.percent } : {}),
+    })
+  }
 
   const save = async () => {
     if (!group || !ok) return
@@ -151,8 +178,19 @@ export const AddTaskDialog = ({ flowUrl, data, choices, lock, columnTitle, onClo
                   ))}
                 </select>
               ) : (
-                <div className="text-xs text-amber-700">
-                  No open work item fits this column. Add one from the top bar (+ STR / + ADN / + TR / + FIR) first.
+                <div className="text-xs text-slate-500">No open work item fits this column.</div>
+              )}
+              {onCreateWork && newKinds.length > 0 && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                  <span>{choices.length ? 'Not listed?' : 'Start one:'}</span>
+                  {newKinds.map(id => (
+                    <button key={id} type="button" onClick={() => createWork(KIND[id])} disabled={dateNeeds.length > 0}
+                      title={dateNeeds.length ? `Set ${dateNeeds.join(', ')} first: the new item's first task takes them`
+                        : `Register a new ${KIND[id].listName} item. Its first task is placed in ${columnTitle ?? 'this column'} once the list issues the ID.`}
+                      className="h-7 px-2.5 rounded border border-slate-300 bg-white font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+                      Create a new {id}
+                    </button>
+                  ))}
                 </div>
               )}
             </div>

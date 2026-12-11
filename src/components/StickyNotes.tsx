@@ -14,8 +14,8 @@ const OVERLAP = 14  // px each note covers the one before it
 const TILT = [-4, 3, -2]
 
 /** Right padding the card's content needs so the notes cover nothing. */
-export const stickyReserve = (count: number): number => {
-  const shown = Math.min(count, MAX_SHOWN)
+export const stickyReserve = (count: number, max = MAX_SHOWN): number => {
+  const shown = Math.min(count, max)
   return shown === 0 ? 0 : NOTE_W - OVERHANG + (shown - 1) * (NOTE_W - OVERLAP) + 8
 }
 
@@ -23,9 +23,11 @@ interface Props {
   taskId: string
   notes: TaskNote[]
   onChange: () => void
+  /** Most notes shown on the card (board cards show 1 to leave room for the title). */
+  max?: number
 }
 
-export const StickyNotes = ({ taskId, notes, onChange }: Props) => {
+export const StickyNotes = ({ taskId, notes, onChange, max = MAX_SHOWN }: Props) => {
   const [editing, setEditing] = useState<TaskNote | null>(null)
   const editorRef = useRef<HTMLDivElement>(null)
   const draft = useRef<TaskNote | null>(null)
@@ -62,7 +64,7 @@ export const StickyNotes = ({ taskId, notes, onChange }: Props) => {
     }
   }, [editing?.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const shown = notes.slice(-MAX_SHOWN)
+  const shown = notes.slice(-max)
   const hidden = notes.length - shown.length
 
   return (

@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ViewCapsule } from './ViewCapsule'
-import { boardColumns, loadView, saveView, workChoices, GROUP_BY, type BoardColumn, type BoardGroup, type ColumnLock, type ViewPrefs } from '../boardView'
+import { boardColumns, loadView, saveView, workChoices, newKinds, GROUP_BY, type BoardColumn, type BoardGroup, type ColumnLock, type ViewPrefs } from '../boardView'
 import { WorkLogDialog } from './WorkLogDialog'
 import { CreateWorkDialog } from './CreateWorkDialog'
-import { AddTaskDialog } from './AddTaskDialog'
+import { AddTaskDialog, type NewWorkCarry } from './AddTaskDialog'
 import { ToolLaunchDialog } from './ToolLaunchDialog'
 import { onReporterTool, type ReporterToolRequest } from '../tprReporter'
 import { ToolUpdateDialog } from './ToolUpdateDialog'
@@ -91,7 +91,7 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
   // Groups whose Task history is open.
   const [historyOpen, setHistoryOpen] = useState<Set<string>>(new Set())
   // "Log to STR / FIR / ADN" on a task without an id: the dialog, and rows waiting for their id.
-  const [creating, setCreating] = useState<{ task?: PlannerTask; kind: WorkKind } | null>(null)
+  const [creating, setCreating] = useState<{ task?: PlannerTask; kind: WorkKind; carry?: NewWorkCarry; lock?: ColumnLock; columnTitle?: string } | null>(null)
   // Work items added from the top bar, until their first task arrives; and "+ Task" on a group.
   const [pendingWork, setPendingWork] = useState<Map<string, PendingWork>>(loadPendingWork)
   // "+ Task": on a work item group (one choice) or a board column (pick the work item; the column locks the rest).
@@ -434,14 +434,21 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
       ;(async () => {
         const first = mine[0]
         // TR: only the label (the workflow made the bucket); the others: bucket and labels.
-        const patch = p.bucketId || p.categories?.length
+        const place = p.bucketId || p.categories?.length
           ? placementPatch(first, { bucketId: p.kind === 'TR' ? '' : p.bucketId ?? '', categories: p.categories ?? [] }) : null
+        // A board column's due date / progress go on the first task as well.
+        const extra = {
+          ...(p.startDateTime !== undefined ? { startDateTime: p.startDateTime } : {}),
+          ...(p.dueDateTime !== undefined ? { dueDateTime: p.dueDateTime } : {}),
+          ...(p.percentComplete ? { percentComplete: p.percentComplete } : {}),
+        }
+        const patch = place || Object.keys(extra).length ? { ...(place ?? {}), ...extra } : null
         if (patch) {
           try {
             await updateTask(flowUrl, first.id, patch)
             patchTask(first.id, patch)
           } catch (e) {
-            setError(`${ref.label}'s first task was not moved to the bucket and labels picked: ${e instanceof RouterError ? e.message : 'Planner did not answer.'} Use Edit task.`)
+            setError(`${ref.label}'s first task was not given the bucket, labels and dates picked: ${e instanceof RouterError ? e.message : 'Planner did not answer.'} Use Edit task.`)
           }
         }
         putWork(m => { m.delete(pendingWorkKey(p)) })
@@ -609,21 +616,131 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
     const createKind = !inGroup && !done && !link && !refFromTitle(t.title) ? kindForBucket(bucketName.get(t.bucketId ?? '')) : null
     const linkStale = link ? isStale(link) : false
     const toolLinks = linksForTask(t.id)
+    const compact = !!opts?.colKey
+    const checkBtn = (
+    <button type="button" disabled={ticking !== undefined}
+      onClick={e => { e.stopPropagation(); toggleDone(t) }}
+      aria-label={done ? 'Reopen task' : 'Complete task'} title={done ? 'Reopen task' : 'Complete task'}
+      className={`group/check mt-0.5 w-4 h-4 rounded-full border-2 shrink-0 flex items-center justify-center transition-colors
+      ${shownDone ? 'bg-emerald-500 border-emerald-500' : (t.percentComplete ?? 0) > 0 ? 'border-blue-400 hover:border-emerald-500' : 'border-slate-300 hover:border-emerald-500'}`}>
+      <svg className={`w-2.5 h-2.5 ${shownDone ? 'text-white' : 'text-emerald-500 opacity-0 group-hover/check:opacity-100'}`} viewBox="0 0 12 12" fill="none"><path d="M2.5 6.5l2.5 2.5 4.5-5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
+    </button>
+    )
+    const dateEl = done && t.completedDateTime && ticking === undefined
+      ? <span className="tabular-nums text-slate-400">Done {fmtDate(t.completedDateTime)}</span>
+      : t.dueDateTime
+        ? <span className={`tabular-nums ${overdue ? 'text-red-600 font-semibold' : 'text-slate-400'}`} title="Due">{fmtDate(t.dueDateTime)}</span>
+        : null
+    const progressEl = (t.percentComplete ?? 0) > 0 && !shownDone
+      ? <span className="text-[10px] font-semibold text-blue-600">In progress</span> : null
+    const undoEl = ticking !== undefined ? (
+      <span className="text-[10px] font-semibold text-slate-500">
+        {ticking >= 100 ? 'Completed' : 'Reopened'} ·{' '}
+        <button type="button" onClick={e => { e.stopPropagation(); undo(t.id) }}
+          className="font-bold text-slate-800 underline underline-offset-2 hover:text-slate-950">Undo</button>
+      </span>
+    ) : null
+    const toolChips = toolLinks.map(l => {
+                const st = statusOf(l.projectId)
+                const chip = stageChip(st)
+                const tone = {
+                  teal: 'border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100',
+                  amber: 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100',
+                  red: 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100',
+                  green: 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100',
+                }[chip.tone]
+                return (
+                  <button key={l.projectId} type="button"
+                    onClick={e => { e.stopPropagation(); showFailSense() }}
+                    title={[`Open "${l.projectName}" in FailSense`, st?.message, st ? `Updated ${new Date(st.at).toLocaleString()}` : ''].filter(Boolean).join('\n')}
+                    className={`px-1.5 py-0.5 rounded-full border text-[10px] font-semibold ${tone}`}>
+                    FailSense · {chip.text}
+                  </button>
+                )
+    })
+    const linkEl = link ? (<>
+              {link && !linkStale && (
+                <span className="text-[10px] font-semibold text-blue-600 flex items-center gap-1">
+                  <svg className="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="3" strokeDasharray="40 20" /></svg>
+                  {link.kind} created · waiting for its number
+                </span>
+              )}
+              {link && linkStale && (
+                <span className="text-[10px] font-semibold text-amber-700" onClick={e => e.stopPropagation()}>
+                  {link.kind} created, no number yet ·{' '}
+                  <button type="button" onClick={() => putLinks(m => { m.set(t.id, { ...link, since: new Date().toISOString() }) })}
+                    className="font-bold underline underline-offset-2">Check again</button>{' · '}
+                  <a href={rowUrl(KIND[link.kind], link.itemId)} target="_blank" rel="noreferrer" className="font-bold underline underline-offset-2">Open row</a>{' · '}
+                  <button type="button" onClick={() => putLinks(m => { m.delete(t.id) })}
+                    className="font-bold underline underline-offset-2" title="Stop waiting; the row stays in SharePoint">Dismiss</button>
+                </span>
+              )}
+    </>) : null
+    const createBtn = createKind ? (
+      <button type="button" onClick={e => { e.stopPropagation(); setCreating({ task: t, kind: createKind }) }}
+        title={`Create a ${createKind.listName} item from this task`}
+        className="h-6 px-2 rounded border border-slate-300 bg-white text-[10px] font-bold text-slate-700 hover:bg-slate-100 shrink-0">
+        Log to {createKind.id}
+      </button>
+    ) : null
     return (
       <div key={opts?.colKey ? `${opts.colKey}:${t.id}` : t.id} data-task-id={t.id}
         className={`group relative rounded-lg border bg-white ${open ? 'border-slate-300 shadow-sm' : 'border-slate-200'} ${open && view.layout === 'board' ? 'ring-2 ring-blue-200' : ''} transition`}>
-        <StickyNotes taskId={t.id} notes={notes} onChange={() => setNotesRev(v => v + 1)} />
+        {compact ? (<>
+          <StickyNotes taskId={t.id} notes={notes} onChange={() => setNotesRev(v => v + 1)} max={1} />
+          <div role="button" tabIndex={0} onClick={() => toggleTask(t.id)}
+            onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleTask(t.id) } }}
+            className="w-full text-left px-3 py-2.5 cursor-pointer focus:outline-none"
+            style={notes.length ? { paddingRight: 12 + stickyReserve(notes.length, 1) + (notes.length > 1 ? 26 : 0) } : undefined}>
+            {opts?.tag && (() => {
+              const ref = refFromTitle(t.title)
+              if (!ref) return null
+              const row = works.get(ref.key)
+              return (
+                <button type="button" onClick={e => { e.stopPropagation(); changeView({ layout: 'board', groupBy: 'work' }, `work:${ref.key}`) }}
+                  title={`Show ${row?.key ?? ref.label} in the Work item board`}
+                  className="mb-1 block max-w-full truncate font-mono text-[10px] font-bold text-slate-500 hover:text-slate-900">
+                  {row?.key ?? ref.label}{row?.title ? <span className="font-sans font-normal"> · {row.title}</span> : null}
+                </button>
+              )
+            })()}
+            <div className="flex items-start gap-2">
+              {checkBtn}
+              <div className={`min-w-0 flex-1 text-[13px] leading-snug break-words ${shownDone ? 'line-through text-slate-400' : 'text-slate-800'}`}>
+                {inGroup ? titleWithoutRef(t.title) : t.title}
+              </div>
+            </div>
+            {(dateEl || hours !== undefined || progressEl || undoEl) && (
+              <div className="mt-1.5 pl-6 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10px]">
+                {dateEl}
+                {hours !== undefined && <span className="font-semibold text-slate-500 tabular-nums" title="Hours spent">{fmtHours(hours)} h</span>}
+                {progressEl}
+                {undoEl}
+              </div>
+            )}
+            {labels.length > 0 && (
+              <div className="mt-1.5 pl-6 flex flex-wrap gap-1">
+                {labels.map(l => (
+                  <span key={l.slot} className="px-1.5 py-0.5 rounded text-[10px] font-semibold truncate max-w-full"
+                    style={{ background: l.colour?.bg, color: l.colour?.fg }} title={l.name}>{l.name}</span>
+                ))}
+              </div>
+            )}
+            {(toolChips.length > 0 || linkEl || createBtn) && (
+              <div className="mt-1.5 pl-6 flex flex-wrap items-center gap-1.5 text-[10px]">
+                {toolChips}
+                {linkEl}
+                {createBtn}
+              </div>
+            )}
+          </div>
+        </>) : (<>
+          <StickyNotes taskId={t.id} notes={notes} onChange={() => setNotesRev(v => v + 1)} />
         <div role="button" tabIndex={0} onClick={() => toggleTask(t.id)}
           onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleTask(t.id) } }}
           className="w-full text-left px-4 py-3 flex items-start gap-3 cursor-pointer focus:outline-none"
           style={notes.length ? { paddingRight: 16 + stickyReserve(notes.length) } : undefined}>
-          <button type="button" disabled={ticking !== undefined}
-            onClick={e => { e.stopPropagation(); toggleDone(t) }}
-            aria-label={done ? 'Reopen task' : 'Complete task'} title={done ? 'Reopen task' : 'Complete task'}
-            className={`group/check mt-0.5 w-4 h-4 rounded-full border-2 shrink-0 flex items-center justify-center transition-colors
-            ${shownDone ? 'bg-emerald-500 border-emerald-500' : (t.percentComplete ?? 0) > 0 ? 'border-blue-400 hover:border-emerald-500' : 'border-slate-300 hover:border-emerald-500'}`}>
-            <svg className={`w-2.5 h-2.5 ${shownDone ? 'text-white' : 'text-emerald-500 opacity-0 group-hover/check:opacity-100'}`} viewBox="0 0 12 12" fill="none"><path d="M2.5 6.5l2.5 2.5 4.5-5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
-          </button>
+          {checkBtn}
           <div className="min-w-0 flex-1">
             {opts?.tag && (() => {
               const ref = refFromTitle(t.title)
@@ -651,69 +768,18 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
               {hours !== undefined && (
                 <span className="text-[10px] font-semibold text-slate-500 tabular-nums" title="Hours spent">{fmtHours(hours)} h</span>
               )}
-              {(t.percentComplete ?? 0) > 0 && !shownDone && (
-                <span className="text-[10px] font-semibold text-blue-600">In progress</span>
-              )}
-              {ticking !== undefined && (
-                <span className="text-[10px] font-semibold text-slate-500">
-                  {ticking >= 100 ? 'Completed' : 'Reopened'} ·{' '}
-                  <button type="button" onClick={e => { e.stopPropagation(); undo(t.id) }}
-                    className="font-bold text-slate-800 underline underline-offset-2 hover:text-slate-950">Undo</button>
-                </span>
-              )}
-              {toolLinks.map(l => {
-                const st = statusOf(l.projectId)
-                const chip = stageChip(st)
-                const tone = {
-                  teal: 'border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100',
-                  amber: 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100',
-                  red: 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100',
-                  green: 'border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100',
-                }[chip.tone]
-                return (
-                  <button key={l.projectId} type="button"
-                    onClick={e => { e.stopPropagation(); showFailSense() }}
-                    title={[`Open "${l.projectName}" in FailSense`, st?.message, st ? `Updated ${new Date(st.at).toLocaleString()}` : ''].filter(Boolean).join('\n')}
-                    className={`px-1.5 py-0.5 rounded-full border text-[10px] font-semibold ${tone}`}>
-                    FailSense · {chip.text}
-                  </button>
-                )
-              })}
-              {link && !linkStale && (
-                <span className="text-[10px] font-semibold text-blue-600 flex items-center gap-1">
-                  <svg className="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="3" strokeDasharray="40 20" /></svg>
-                  {link.kind} created · waiting for its number
-                </span>
-              )}
-              {link && linkStale && (
-                <span className="text-[10px] font-semibold text-amber-700" onClick={e => e.stopPropagation()}>
-                  {link.kind} created, no number yet ·{' '}
-                  <button type="button" onClick={() => putLinks(m => { m.set(t.id, { ...link, since: new Date().toISOString() }) })}
-                    className="font-bold underline underline-offset-2">Check again</button>{' · '}
-                  <a href={rowUrl(KIND[link.kind], link.itemId)} target="_blank" rel="noreferrer" className="font-bold underline underline-offset-2">Open row</a>{' · '}
-                  <button type="button" onClick={() => putLinks(m => { m.delete(t.id) })}
-                    className="font-bold underline underline-offset-2" title="Stop waiting; the row stays in SharePoint">Dismiss</button>
-                </span>
-              )}
+              {progressEl}
+              {undoEl}
+              {toolChips}
+              {linkEl}
             </div>
           </div>
-          {done && t.completedDateTime && ticking === undefined ? (
-            <span className="text-xs tabular-nums shrink-0 text-slate-400">Done {fmtDate(t.completedDateTime)}</span>
-          ) : t.dueDateTime && (
-            <span className={`text-xs tabular-nums shrink-0 ${overdue ? 'text-red-600 font-semibold' : 'text-slate-400'}`}>
-              {fmtDate(t.dueDateTime)}
-            </span>
-          )}
-          {createKind && (
-            <button type="button" onClick={e => { e.stopPropagation(); setCreating({ task: t, kind: createKind }) }}
-              title={`Create a ${createKind.listName} item from this task`}
-              className="h-6 px-2 rounded border border-slate-300 bg-white text-[10px] font-bold text-slate-700 hover:bg-slate-100 shrink-0">
-              Log to {createKind.id}
-            </button>
-          )}
+          {dateEl && <span className="text-xs shrink-0">{dateEl}</span>}
+          {createBtn}
         </div>
+        </>)}
         {open && (
-          <div className="px-4 pb-3 pl-11 text-xs text-slate-600 space-y-2 border-t border-slate-100 pt-3">
+          <div className={`${compact ? 'px-3' : 'px-4 pl-11'} pb-3 text-xs text-slate-600 space-y-2 border-t border-slate-100 pt-3`}>
             {!details.has(t.id) && <div className="text-slate-400">Loading task notes…</div>}
             {details.has(t.id) && !d && <div className="text-slate-400">Task notes could not be loaded.</div>}
             {d?.description && <div className="whitespace-pre-wrap">{d.description}</div>}
@@ -727,8 +793,8 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
               </ul>
             )}
             {d && !d.description && checklist.length === 0 && hours === undefined && <div className="text-slate-400">No notes on this task.</div>}
-            <div className="flex items-center gap-2 text-slate-400">
-              <span className="flex-1">
+            <div className="flex flex-wrap items-center gap-2 text-slate-400">
+              <span className={compact ? 'basis-full' : 'flex-1'}>
                 {t.bucketId && bucketName.get(t.bucketId) ? `Bucket: ${bucketName.get(t.bucketId)} · ` : ''}
                 Progress {t.percentComplete ?? 0}%{hours !== undefined ? ` · ${fmtHours(hours)} h` : d ? ' · no hours' : ''}
               </span>
@@ -786,6 +852,54 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
     )
   }
 
+  /**
+   * Not grouped by work item: a column's cards sit in a box per work item (in the
+   * order of their first card), with the item's id, status, title and "+ Task";
+   * tasks without a work item follow, unboxed.
+   */
+  const renderNested = (c: BoardColumn) => {
+    const boxes = new Map<string, PlannerTask[]>()
+    const loose: PlannerTask[] = []
+    for (const t of c.open) {
+      const ref = refFromTitle(t.title)
+      if (!ref) { loose.push(t); continue }
+      boxes.set(ref.key, [...(boxes.get(ref.key) ?? []), t])
+    }
+    return (<>
+      {[...boxes].map(([key, ts]) => {
+        const ref = refFromTitle(ts[0].title)!
+        const g = allGroups.find(x => x.ref.key === key)
+        const row = g?.row ?? works.get(key)
+        const kind = KIND[ref.kind]
+        const closed = isClosed(kind, row?.status)
+        return (
+          <div key={key} className="rounded-lg border border-slate-200 bg-white/60">
+            <div className="px-2.5 pt-2 pb-1.5 flex items-start gap-1.5">
+              <button type="button" onClick={() => changeView({ layout: 'board', groupBy: 'work' }, `work:${key}`)}
+                title={`Show ${row?.key ?? ref.label} in the Work item board`} className="min-w-0 flex-1 text-left group/box">
+                <span className="flex items-center gap-1.5 min-w-0">
+                  <span className="font-mono text-[11px] font-bold text-slate-800 group-hover/box:text-slate-950 truncate">{row?.key ?? ref.label}</span>
+                  {row?.status && <span className={`px-1.5 rounded-full border text-[9px] font-bold shrink-0 ${statusStyle(kind, row.status)}`}>{row.status}</span>}
+                </span>
+                {row?.title && <span className="block text-[11px] text-slate-500 truncate" title={row.title}>{row.title}</span>}
+              </button>
+              {g && !closed && data && (
+                <button type="button" onClick={() => setAddingTask({ key: g.ref.key, choices: [g] })} title={`Add a Planner task to ${g.ref.label}`}
+                  className="h-6 px-2 shrink-0 rounded border border-slate-300 bg-white text-[10px] font-bold text-slate-700 hover:bg-slate-100">
+                  + Task
+                </button>
+              )}
+            </div>
+            <div className="px-1.5 pb-1.5 space-y-1.5">
+              {ts.map(t => renderTask(t, true, { colKey: c.id }))}
+            </div>
+          </div>
+        )
+      })}
+      {loose.map(t => renderTask(t, false, { colKey: c.id }))}
+    </>)
+  }
+
   /** One board column: header (+ adds a task), its cards, its Task history. */
   const renderColumn = (c: BoardColumn) => {
     const tag = view.groupBy !== 'work'
@@ -815,7 +929,7 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
           )}
         </div>
         <div className="px-2 pb-2 space-y-2">
-          {c.open.map(t => renderTask(t, !!refFromTitle(t.title), { tag, colKey: c.id }))}
+          {tag ? renderNested(c) : c.open.map(t => renderTask(t, !!refFromTitle(t.title), { colKey: c.id }))}
           {c.open.length === 0 && c.done.length === 0 && <div className="px-2 py-3 text-[11px] text-slate-400">No tasks</div>}
           {renderHistory(`col:${c.id}`, c.done, true, { tag, colKey: c.id })}
         </div>
@@ -974,7 +1088,7 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
             {!stale ? (
               <span className="font-semibold text-blue-600 flex items-center gap-1">
                 <svg className="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="3" strokeDasharray="40 20" /></svg>
-                waiting for its number
+                Awaiting ID from the {KIND[p.kind].listName} list{p.column ? ` · first task goes to ${p.column}` : ''}
               </span>
             ) : (
               <span className="font-semibold text-amber-700">
@@ -1190,12 +1304,16 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
 
       {creating && (
         <CreateWorkDialog
-          key={creating.task?.id ?? `new:${creating.kind.id}`}
+          key={creating.task?.id ?? `new:${creating.kind.id}:${creating.columnTitle ?? ''}`}
           flowUrl={flowUrl}
           kind={creating.kind}
           task={creating.task}
           data={data}
           loadDetails={loadDetails}
+          initialPlace={creating.carry?.place}
+          lockBucket={!!creating.lock?.bucketId}
+          lockedSlots={creating.lock?.slots}
+          columnTitle={creating.columnTitle}
           onClose={() => setCreating(null)}
           onCreated={(itemId, made) => {
             const kind = creating.kind.id
@@ -1207,6 +1325,10 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
               const p: PendingWork = {
                 kind, itemId, title: made.title, since,
                 bucketId: made.placement?.bucketId || undefined, categories: made.placement?.categories,
+                ...(creating.carry ? {
+                  startDateTime: creating.carry.startDateTime, dueDateTime: creating.carry.dueDateTime,
+                  percentComplete: creating.carry.percentComplete, column: creating.columnTitle,
+                } : {}),
               }
               putWork(m => { m.set(pendingWorkKey(p), p) })
             }
@@ -1222,6 +1344,12 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
           choices={addingTask.choices}
           lock={addingTask.lock}
           columnTitle={addingTask.columnTitle}
+          newKinds={addingTask.lock ? newKinds(addingTask.lock, data) : []}
+          onCreateWork={(k, carry) => {
+            const { lock, columnTitle } = addingTask
+            setAddingTask(null)
+            setCreating({ kind: k, carry, lock, columnTitle })
+          }}
           onClose={() => setAddingTask(null)}
           onCreated={t => {
             madeHere.current.add(t.id)
