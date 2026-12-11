@@ -220,23 +220,31 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
 
   const detailsRef = useRef(details)
 
+  // Fetches in flight: a second caller for the same task waits for the first instead of
+  // getting the map before its answer (seen: the FailSense dialog asked the agent without
+  // a sibling task's notes).
+  const inflight = useRef(new Map<string, Promise<void>>())
+
   /** Fetch details not yet fetched this session. A failed refresh keeps the cached copy. */
   const loadDetails = async (ids: string[]) => {
     const todo = ids.filter(id => !fresh.current.has(id))
-    todo.forEach(id => fresh.current.add(id))
-    const got = await Promise.all(todo.map(id =>
-      fetchTaskDetails(flowUrl, id).then(d => [id, d] as const).catch(() => [id, null] as const)))
-    const next = new Map(detailsRef.current)
-    for (const [id, d] of got) {
-      if (d) next.set(id, d)
-      else {
-        fresh.current.delete(id) // retry on the next expand
-        if (!next.has(id)) next.set(id, null)
-      }
+    for (const id of todo) {
+      fresh.current.add(id)
+      inflight.current.set(id, fetchTaskDetails(flowUrl, id).catch(() => null).then(d => {
+        const next = new Map(detailsRef.current)
+        if (d) next.set(id, d)
+        else {
+          fresh.current.delete(id) // retry on the next expand
+          if (!next.has(id)) next.set(id, null)
+        }
+        detailsRef.current = next
+        inflight.current.delete(id)
+      }))
     }
-    detailsRef.current = next
+    await Promise.all(ids.map(id => inflight.current.get(id)).filter(Boolean))
+    const next = detailsRef.current
     setDetails(next)
-    if (got.length) saveDetailsCache(next)
+    if (todo.length) saveDetailsCache(next)
     return next
   }
 
@@ -1253,6 +1261,7 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
         <ToolLaunchDialog
           key={reportTool.requestId}
           report={reportTool}
+          flowUrl={flowUrl}
           onClose={() => setReportTool(null)}
           onLinked={() => setToolRev(v => v + 1)}
         />
@@ -1267,6 +1276,8 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
             kind={ref ? KIND[ref.kind] : undefined}
             row={ref ? works.get(ref.key) : undefined}
             loadDetails={loadDetails}
+            siblings={ref ? (data?.tasks ?? []).filter(t => t.id !== launching.id && refFromTitle(t.title)?.key === ref.key) : []}
+            flowUrl={flowUrl}
             onClose={() => setLaunching(null)}
             onLinked={(_l: ToolLink) => setToolRev(v => v + 1)}
           />

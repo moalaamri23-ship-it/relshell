@@ -251,7 +251,18 @@ active plan (Management Platform 2026, TPR team) through router task `planner` (
   (FailSense; FMECA Studio / RCM Studio listed as "soon"). FailSense opens a dialog prefilled from the task and its
   work item: project name `<work id> · <task title>`, report type = the work kind, functional location found in the
   titles/notes, period (last 12 months), optional hypothesis, and the context sent (row summary, task notes,
-  checklist, hours). **Open in FailSense** shows the FailSense frame and posts (origin-checked both ways):
+  checklist, hours). **Tool agent look-up** (`src/toolAgent.ts`): on open the dialog asks the router's Multipurpose
+  Agent (`chat`, tier `tools`, `useTools`) with the task, its notes/checklist, the work item and the other tasks of
+  that work item (titles + notes, max 6). The agent searches the TPR **Equipment Context Log** list (site
+  TotalProcessReliability, list id in toolAgent.ts; columns Title = tag, SAPFunctionalLocation, AssetName,
+  ProcessSystem, Criticality, KeySpecifications, FunctionProcessContext, OperatingContext, DataGapsNotes…) with its
+  own SharePoint tool and answers JSON: functional location + confidence + reason + candidates, the entry used,
+  an equipment summary, hypothesis, period (only if the task names one) and a numbered brief. ~55 s (measured
+  2026-12-11, 2 tool calls); router limit ~100 s. It fills only fields the engineer has not touched; the entry link
+  is built by the shell (`DispForm.aspx?ID=`; the agent's own links were malformed). Equipment context, Agent
+  brief and "Your notes" are editable; FailSense's `notes` gets ENGINEER'S NOTES / AGENT BRIEF / EQUIPMENT CONTEXT /
+  TASK AND WORK ITEM sections (`composeContext`). Failure or no answer leaves the dialog as before (regex location).
+  Report mode asks too, with the report's context. **Open in FailSense** shows the FailSense frame and posts (origin-checked both ways):
   shell → `{cfg:'workRequest', request, fingerprint:{workItemId, taskId, requestedAt}}` (queued until FailSense's
   `{cfg:'workRequestReady'}`); FailSense → `{cfg:'workRequestAccepted', workItemId, projectId}` /
   `workRequestDeclined` / `workRequestRejected {errors}`. A complete request (title, functional location, both period dates) makes FailSense
