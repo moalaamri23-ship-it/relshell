@@ -51,3 +51,9 @@ export const putHandoff = (h: StoredHandoff) => run('readwrite', s => s.put(h)).
 export const getHandoff = (workItemId: string) =>
   run<StoredHandoff | undefined>('readonly', s => s.get(workItemId) as IDBRequest<StoredHandoff | undefined>)
     .catch(() => undefined)
+
+/** Commit task history and latest report contribution atomically. */
+export const putVibration = (h: StoredHandoff) => run('readwrite', s => {
+  if (h.taskId) s.put({ ...h, workItemId: 'vibration-task:' + h.taskId })
+  return s.put(h)
+}).then(() => undefined)

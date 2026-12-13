@@ -5,6 +5,8 @@ import { WorkLogDialog } from './WorkLogDialog'
 import { CreateWorkDialog } from './CreateWorkDialog'
 import { AddTaskDialog, type NewWorkCarry } from './AddTaskDialog'
 import { ToolLaunchDialog } from './ToolLaunchDialog'
+import { VibrationResult } from './VibrationResult'
+import { ODS, startVibration } from '../vibration'
 import { onReporterTool, type ReporterToolRequest } from '../tprReporter'
 import { ToolUpdateDialog } from './ToolUpdateDialog'
 import { linksForTask, onToolStatus, onWorkUpdate, showFailSense, stageChip, statusOf, TOOLS, type ToolLink, type WorkUpdate } from '../toolPorts'
@@ -146,7 +148,7 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
   useEffect(() => onWorkUpdate(setToolUpdate), [])
   // TPR Reporter asked to start FailSense from a report: the same dialog, linked to the report.
   const [reportTool, setReportTool] = useState<ReporterToolRequest | null>(null)
-  useEffect(() => onReporterTool(setReportTool), [])
+  useEffect(() => onReporterTool(r => r.tool === ODS ? startVibration(r) : setReportTool(r)), [])
   // A FailSense stage report re-renders the cards' chips.
   useEffect(() => onToolStatus(() => setToolRev(v => v + 1)), [])
   const dataRef = useRef(data)
@@ -800,6 +802,7 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
                 ))}
               </ul>
             )}
+            <VibrationResult taskId={t.id} />
             {d && !d.description && checklist.length === 0 && hours === undefined && <div className="text-slate-400">No notes on this task.</div>}
             <div className="flex flex-wrap items-center gap-2 text-slate-400">
               <span className={compact ? 'basis-full' : 'flex-1'}>
@@ -819,7 +822,13 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
                       <div role="menu" className="absolute right-0 top-8 z-30 w-48 rounded-lg border border-slate-200 bg-white shadow-lg py-1">
                         {TOOLS.map(tool => (
                           <button key={tool.id} type="button" role="menuitem" disabled={!tool.connected}
-                            onClick={() => { setToolsMenu(null); setLaunching(t) }}
+                            onClick={() => { setToolsMenu(null)
+                              if (tool.id !== ODS) return setLaunching(t)
+                              const ref = refFromTitle(t.title)
+                              const row = ref && works.get(ref.key)
+                              startVibration({ taskId:t.id, key:row?.key ?? ref?.label ?? 'task:' + t.id,
+                                kind:ref?.kind ?? 'study', itemId:row?.Id,
+                                request:{title:t.title, context:[row?.title,d?.description].filter(Boolean).join('\n')} }) }}
                             className="w-full px-3 py-1.5 text-left text-xs flex items-center justify-between text-slate-800 hover:bg-slate-50 disabled:text-slate-400 disabled:hover:bg-white">
                             <span className="font-semibold">{tool.name}</span>
                             {!tool.connected && <span className="text-[10px]">soon</span>}

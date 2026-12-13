@@ -167,7 +167,8 @@ export const WorkLogDialog = ({ flowUrl, kind, mode, row: initialRow, tasks, loa
     setError('')
     try {
       const chosen = usesSummary ? tasks.filter(t => picked.has(t.id)) : tasks
-      const [details, handoff] = await Promise.all([loadDetails(chosen.map(t => t.id)), row.key ? getHandoff(row.key) : undefined])
+      const [details, handoff, vibration] = await Promise.all([loadDetails(chosen.map(t => t.id)), row.key ? getHandoff(row.key) : undefined,
+        row.key ? getHandoff('vibration:' + row.key) : undefined])
       openReporter({
         kind: kind.id, key: row.key ?? '', itemId: row.Id, row,
         tasks: chosen.map(t => {
@@ -182,6 +183,7 @@ export const WorkLogDialog = ({ flowUrl, kind, mode, row: initialRow, tasks, loa
           }
         }),
         engineerNotes: notes.trim() || undefined,
+        ...(vibration && (!vibration.taskId || chosen.some(t => t.id === vibration.taskId)) ? { vibration: vibration.bundle } : {}),
         ...(handoff ? { analysis: handoff.bundle } : {}),
       })
     } catch (e) {

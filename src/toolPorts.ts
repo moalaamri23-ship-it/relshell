@@ -50,6 +50,7 @@ export interface ToolInfo {
 /** Shown in a task's Tools menu; the unconnected ones say "soon". */
 export const TOOLS: ToolInfo[] = [
   { id: 'failsense', name: 'FailSense', connected: true },
+  { id: 'pro-ods-simulator', name: 'Vibration analysis', connected: true },
   { id: 'fmeca-studio', name: 'FMECA Studio', connected: false },
   { id: 'rcm-studio', name: 'RCM Studio', connected: false },
 ]

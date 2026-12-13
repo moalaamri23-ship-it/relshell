@@ -11,6 +11,7 @@ import type { AppConfig } from './types'
 import { storageGet, storageSet } from './safeStorage'
 import { PlannerView } from './components/PlannerView'
 import { connectReporter, handleReporterMessage, REPORTER_ID } from './tprReporter'
+import { connectVibration, handleVibration, ODS } from './vibration'
 import { connectFailSense, handleToolMessage } from './toolPorts'
 
 type HomeView = 'work' | 'apps'
@@ -106,6 +107,8 @@ export default function App() {
       () => setView('work'),
     )
     // FailSense: a task's Tools menu starts a project there (src/toolPorts.ts).
+    connectVibration(() => frameRefs.current.get(ODS)?.contentWindow,
+      on => setActiveApp(on ? appsRef.current.find(a => a.id === ODS) ?? null : null))
     connectFailSense(
       () => frameRefs.current.get('failsense')?.contentWindow,
       on => setActiveApp(on ? appsRef.current.find(a => a.id === 'failsense') ?? null : null),
@@ -118,6 +121,7 @@ export default function App() {
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       if (handleReporterMessage(e)) return
+      if (handleVibration(e)) return
       if (handleToolMessage(e)) return
       const data = e.data as { cfg?: string } | null
       if (!data || data.cfg !== 'request') return

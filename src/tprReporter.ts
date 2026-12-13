@@ -46,6 +46,7 @@ export interface ReporterOpen {
   engineerNotes?: string
   /** FailSense analysis bundle (format 'failsense.analysis'); the shell passes it through unread. */
   analysis?: object
+  vibration?: object
 }
 
 export type ReporterReply =
@@ -61,7 +62,7 @@ const listeners = new Set<(m: ReporterReply) => void>()
 
 export interface ReporterToolRequest {
   requestId: string
-  tool: 'failsense'
+  tool: 'failsense' | 'pro-ods-simulator'
   kind: string
   key: string
   itemId?: number
@@ -82,12 +83,12 @@ const parseTool = (d: Record<string, unknown>): ReporterToolRequest | null => {
   const requestId = str(d.requestId), kind = str(d.kind), key = str(d.key)
   const r = d.request && typeof d.request === 'object' ? (d.request as Record<string, unknown>) : null
   const title = r ? str(r.title) : undefined
-  if (d.tool !== 'failsense' || !requestId || !kind || !key || !r || !title) return null
+  if ((d.tool !== 'failsense' && d.tool !== 'pro-ods-simulator') || !requestId || !kind || !key || !r || !title) return null
   const p = r.period && typeof r.period === 'object' ? (r.period as Record<string, unknown>) : null
   const period = p && typeof p.start === 'string' && typeof p.end === 'string' && DAY.test(p.start) && DAY.test(p.end)
     ? { start: p.start, end: p.end } : undefined
   return {
-    requestId, tool: 'failsense', kind, key,
+    requestId, tool: d.tool, kind, key,
     ...(typeof d.itemId === 'number' && Number.isFinite(d.itemId) ? { itemId: d.itemId } : {}),
     request: {
       title: title.slice(0, 200),
@@ -120,7 +121,7 @@ export const connectReporter = (
 
 /** App's message listener passes every message here; true when it was the reporter's. */
 export const handleReporterMessage = (e: MessageEvent): boolean => {
-  if (!REPORTER_ORIGIN || e.origin !== REPORTER_ORIGIN) return false
+  if (!e.source || e.source !== frameWindow() || !REPORTER_ORIGIN || e.origin !== REPORTER_ORIGIN) return false
   const data = e.data as { tpr?: string } | null
   if (!data || typeof data.tpr !== 'string') return false
   if (data.tpr === 'ready') {
@@ -172,7 +173,7 @@ export const replyReporterTool = (msg: { tpr: 'toolStarted'; requestId: string; 
 export const showReporter = () => show(true)
 
 /** Back to the report with FailSense's analysis (workReturn). The Reporter adds it to an open report. */
-export const openReporterAnalysis = (payload: { kind: string; key: string; itemId?: number; analysis?: object }) => {
+export const openReporterAnalysis = (payload: { kind: string; key: string; itemId?: number; analysis?: object; vibration?: object }) => {
   const msg = { tpr: 'open', ...payload }
   show(true)
   if (!(ready && post(msg))) queued = msg
