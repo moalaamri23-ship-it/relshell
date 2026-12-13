@@ -135,8 +135,6 @@ export const ToolLaunchDialog = ({ task, report, kind, row, loadDetails, sibling
 
   const agentInput = {
     kind: agentKind, workKey, workTitle: row?.title ?? undefined, workItemId: row?.Id ?? report?.itemId,
-    // TR and FIR keep their id in the list's Title; STR/ADN are found by the row's Id.
-    workListKey: agentKind === 'TR' || agentKind === 'FIR' ? workKey : undefined,
     taskTitle, material: context, otherTasks: siblingText, today: today(),
   }
 
@@ -408,7 +406,7 @@ export const ToolLaunchDialog = ({ task, report, kind, row, loadDetails, sibling
                     {showRead && (
                       <pre className="mt-1 whitespace-pre-wrap text-[11px] p-2 rounded bg-slate-50 border border-slate-200 text-slate-600 max-h-60 overflow-y-auto">
                         {[
-                          `Work item: ${workKey ?? '(none)'}${row?.title ? ` — ${row.title}` : ''}${agentKind ? (agentInput.workItemId ? ` (asked to read row ${agentInput.workItemId})` : agentInput.workListKey ? ` (asked to read the row titled ${agentInput.workListKey})` : '') : ''}`,
+                          `Work item: ${workKey ?? '(none)'}${row?.title ? ` — ${row.title}` : ''}${agentKind ? (agentInput.workItemId ? ` (asked to read row ${agentInput.workItemId})` : ' (row not loaded: not read)') : ''}`,
                           `Current task: ${taskTitle}`,
                           context,
                           siblingText ? `Other tasks (newest first):\n${siblingText}` : 'Other tasks: none',

@@ -80,8 +80,6 @@ export interface AgentInput {
   workTitle?: string
   /** SharePoint item Id of the work item's row, when the shell has it. */
   workItemId?: number
-  /** The list id column's value (STR/ADN InternalSequenceNumber, TR/FIR Title). */
-  workListKey?: string
   taskTitle: string
   /** This task's notes, checklist, hours and the work item summary the shell has. */
   material: string
@@ -125,10 +123,10 @@ export const buildAgentPrompt = (a: AgentInput) => {
   // A report can bring any kind string: unknown ones get the generic profile and no row read.
   const study = (a.kind && STUDY[a.kind]) || STUDY.none
   const list = a.kind ? WORK_LISTS[a.kind] : undefined
-  const readRow = list && (a.workItemId || a.workListKey)
-    ? (a.workItemId
-      ? `Read item ${a.workItemId} of list "${list.name}" (list id ${list.id}) on site ${EQUIPMENT_SITE}: its ${list.text}.`
-      : `Read the item of list "${list.name}" (list id ${list.id}) on the same site whose ${list.keyCol} is "${a.workListKey}": its ${list.text}.`)
+  // By Id only: a filter on Title made the agent pull too much of the FIR list
+  // ("ContextTokenLimitExceeded", 2026-12-13); a getListItem by Id took 68 s and worked.
+  const readRow = list && a.workItemId
+    ? `Read item ${a.workItemId} of list "${list.name}" (list id ${list.id}) on site ${EQUIPMENT_SITE}: its ${list.text}.`
     : ''
   return [
     `You are helping a reliability engineer start an analysis in FailSense. Today is ${a.today}.`,
@@ -211,7 +209,11 @@ export const parseAgentAnswer = (reply: unknown): AgentAnswer => {
   if (!o) {
     const text = String(reply ?? '').replace(/```(?:json)?/gi, '')
     const from = text.indexOf('{'), to = text.lastIndexOf('}')
-    if (from < 0 || to <= from) throw new Error('The agent did not answer in the expected form.')
+    if (from < 0 || to <= from) {
+      // The agent platform's own failures come back as text ("Error code: ContextTokenLimitExceeded").
+      const code = /Error code:\s*(\w+)/.exec(text)?.[1]
+      throw new Error(code ? `The agent stopped with ${code}. Ask again, or fill the fields yourself.` : 'The agent did not answer in the expected form.')
+    }
     try { o = JSON.parse(text.slice(from, to + 1)) } catch { throw new Error('The agent did not answer in the expected form.') }
   }
   const r = o as Record<string, unknown>

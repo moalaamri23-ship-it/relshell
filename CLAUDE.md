@@ -254,8 +254,8 @@ active plan (Management Platform 2026, TPR team) through router task `planner` (
   checklist, hours). **Tool agent look-up** (`src/toolAgent.ts`): on open the dialog asks the router's Multipurpose
   Agent (`chat`, tier `tools`, `useTools`). It gets the task (notes, checklist, hours), the work item key/subject and
   **every other task of the work item, newest first** (all titles with created date; notes for the latest 8), and is
-  told to **read the work item's own list row first** (by row `Id`, or by Title for TR/FIR; list ids in
-  `WORK_LISTS`) and to trust work item → earlier tasks → current task, never a similar tag (SG129 ≠ SG116). It then
+  told to **read the work item's own list row first** (by row `Id` only, list ids in `WORK_LISTS`;
+  a Title filter overflowed the agent's context, ContextTokenLimitExceeded) and to trust work item → earlier tasks → current task, never a similar tag (SG129 ≠ SG116). It then
   searches the TPR **Equipment Context Log** (site TotalProcessReliability; columns Title = tag,
   SAPFunctionalLocation, AssetName, ProcessSystem, Criticality, KeySpecifications, FunctionProcessContext,
   OperatingContext, DataGapsNotes…) and answers JSON: `scope` single / multiple / fleet, `equipment[]` (tag, FL,
