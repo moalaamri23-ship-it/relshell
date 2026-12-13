@@ -504,9 +504,17 @@ export const peopleQueryVariants = (query: string): string[] => {
       out.push(`${words.slice(k).join(' ')}, ${words.slice(0, k).join(' ')}`)
     }
     out.push(`${words[0]}_${words.slice(1).join('')}`)
+    // Many surnames start with "Al" ("Al Busaidi"), which people often leave out:
+    // "ahmed busaidi" must still find "Al Busaidi, Ahmed S" / Ahmed_AlBusaidi@….
+    if (!words.some(w => /^al$/i.test(w) || /^al[-_]/i.test(w))) {
+      const last = words[words.length - 1]
+      const rest = words.slice(0, -1)
+      out.push(`al ${last}, ${rest.join(' ')}`)
+      out.push(`${rest.join('')}_al${last}`)
+    }
     out.push(`${words[words.length - 1]}_${words.slice(0, -1).join('')}`)
   }
-  return [...new Set(out.map(s => s.toLowerCase()))].slice(0, 5)
+  return [...new Set(out.map(s => s.toLowerCase()))].slice(0, 6)
 }
 
 export const matchesAllWords = (u: DirectoryUser, query: string): boolean => {
