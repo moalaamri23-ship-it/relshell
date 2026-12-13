@@ -62,7 +62,12 @@ export const FAILSENSE_ORIGIN = originOf('failsense')
 
 export interface WorkRequest {
   title: string
+  /** The primary location; for a fleet with a shared prefix, that prefix. */
   functionalLocation?: string
+  /** Every location the study covers (FailSense multi-equipment requests). */
+  functionalLocations?: string[]
+  equipmentScope?: 'single' | 'multiple' | 'fleet'
+  equipment?: { functionalLocation: string; tag?: string; title?: string }[]
   period?: { start: string; end: string }
   reportType?: string
   focusArea?: string

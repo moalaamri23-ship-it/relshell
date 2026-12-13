@@ -1,94 +1,188 @@
 // Tool agent look-up for "Start in FailSense".
 //
-// The router's Multipurpose Agent (chat tier "tools") reads the task and its work
-// item, searches the TPR "Equipment Context Log" list with its own SharePoint tool,
-// and answers with the functional location, the entry it used, and an engineering
-// brief for FailSense. The engineer reviews and edits everything in the dialog;
-// nothing is sent to FailSense until Open.
+// The router's Multipurpose Agent (chat tier "tools") reads the task, every task of its
+// work item and the work item's own list row, searches the TPR "Equipment Context Log"
+// with its own SharePoint tool, and answers with the equipment the study covers (one,
+// several, or a fleet), the study focus and failure modes, and a short Background +
+// "look for" brief for FailSense. The engineer reviews and edits everything in the
+// dialog; nothing is sent to FailSense until Open.
 //
-// Measured 2026-12-11: listing the log (14 rows) took the agent ~46 s; the router
-// gives up at ~100 s, so the prompt asks for at most two list calls.
+// Measured 2026-12-11: ~55 s with two tool calls; the router gives up at ~100 s, so the
+// prompt names the lists by id and caps the calls.
 
 import { routerCall } from './planner'
+import type { WorkKindId } from './workLogs'
 
 export const EQUIPMENT_SITE = 'https://oxyinc.sharepoint.com/sites/TotalProcessReliability'
 export const EQUIPMENT_LIST = 'Equipment Context Log'
 /** Graph list id: lets the agent skip finding the site and the list (two tool calls, ~20 s). */
 const EQUIPMENT_LIST_ID = 'fd0fb197-f69e-4c9b-b40a-613db9f75e88'
 
+/** The work-log lists on the same site, and the column that holds each one's id. */
+const WORK_LISTS: Record<WorkKindId, { id: string; name: string; keyCol: string; text: string }> = {
+  FIR: { id: 'f8023b88-eeaf-4b99-92b4-7c1f6291396b', name: 'Field Inspection Reports Troubleshooting', keyCol: 'Title', text: 'subject, findings, recommendations and description columns' },
+  TR: { id: 'ba08f89f-97b2-44ea-b876-59f5528daf8c', name: 'Technical Request Tracking', keyCol: 'Title', text: 'subject and REQUEST DESCRIPTION columns' },
+  STR: { id: 'e131c477-c70c-4b9f-9726-14e634ba9318', name: 'Swift Technical Response', keyCol: 'InternalSequenceNumber', text: 'Title and Description columns' },
+  ADN: { id: 'a8a831cb-c0b7-4401-90f2-da69e932d257', name: 'Administrative Matter Tracker', keyCol: 'InternalSequenceNumber', text: 'Title and Description columns' },
+}
+
+/** What each study is for: steers the focus, the failure modes and the brief. */
+const STUDY: Record<WorkKindId | 'none', { what: string; focus: string; failures: string }> = {
+  FIR: {
+    what: 'a Field Inspection Report: a vibration / condition evaluation of the equipment. FailSense mines the SAP maintenance history for clues that explain the vibration, and its results support the report\'s Background section.',
+    focus: 'Vibration: causes and contributing factors (e.g. "Vibration on SG116 fan DE bearing: causes and contributing factors")',
+    failures: 'Vibration first, then the states that cause or accompany it on this equipment, e.g. Misaligned, Loose, Worn, High Temperature, Noise, Damaged',
+  },
+  TR: {
+    what: 'a Technical Request: an engineering evaluation that operations or maintenance asked for, often across several units or a whole equipment class. FailSense mines the SAP maintenance history to answer the request.',
+    focus: 'the question the request asks, in one line',
+    failures: 'the states the request is about',
+  },
+  STR: {
+    what: 'a Swift Technical Response: a quick technical answer to a specific question. FailSense mines the SAP maintenance history for the facts the answer needs.',
+    focus: 'the question being answered, in one line',
+    failures: 'the states the question is about',
+  },
+  ADN: {
+    what: 'an administrative matter. FailSense mines the SAP maintenance history for the facts it needs.',
+    focus: 'what the history should show, in one line',
+    failures: 'only if the task names failures',
+  },
+  none: {
+    what: 'a maintenance study. FailSense mines the SAP maintenance history for the facts it needs.',
+    focus: 'what the analysis should answer, in one line',
+    failures: 'the states the task is about',
+  },
+}
+
+/** FailSense's failed-state names (KNOWN_FAILED_STATES in FailSense's failureModeFormat.ts). */
+export const FAILED_STATES = [
+  'Vibration', 'Noise', 'High Temperature', 'Overheating', 'Misaligned', 'Loose', 'Worn', 'Damaged', 'Broken', 'Cracked',
+  'Seized', 'Stuck', 'Tripped', 'Overload', 'External Leakage', 'Internal Leakage', 'Leakage', 'Corroded', 'Eroded',
+  'Ruptured', 'Plugged', 'Blocked', 'Blocked Path', 'Restricted Path', 'Contaminated', 'Structural Deficiency',
+  'Insufficient Heat Transfer', 'Low Temperature', 'High Pressure', 'Low Pressure', 'Insufficient Flow', 'No Flow',
+  'Low Flow', 'High Flow', 'Low Level', 'High Level', 'Parameter Deviation', 'Abnormal Instrument Reading',
+  'False Reading', 'False High Reading', 'False Low Reading', 'Erratic', 'Erratic Output', 'Signal Drifted',
+  'Signal Lost', 'Intermittent Signal', 'Spurious Operation', 'Failure to Start', 'Failure to Start on Demand',
+  'Failure to Stop', 'Failure to Function', 'Failure to Function on Demand', 'Failure to Regulate', 'Fail to Open',
+  'Fail to Close', 'Stuck Open', 'Stuck Closed', 'Low Output', 'High Output', 'No Output', 'Short Circuit',
+  'Open Circuit', 'Burnt', 'Blown',
+]
+
 /** The entry's display form. The agent's own links are unreliable (seen: ".../Equipment Context Log/9_.000"). */
 export const entryLink = (itemId: string) =>
   /^\d+$/.test(itemId) ? `${EQUIPMENT_SITE}/Lists/${encodeURIComponent(EQUIPMENT_LIST)}/DispForm.aspx?ID=${itemId}` : ''
 
 export interface AgentInput {
-  /** Work item id and title, e.g. "FIR-26156" / "P-18E bearing high temperature". */
+  kind?: WorkKindId
+  /** Work item id and subject, e.g. "FIR-26156" / "SG116 fan high vibration". */
   workKey?: string
   workTitle?: string
+  /** SharePoint item Id of the work item's row, when the shell has it. */
+  workItemId?: number
+  /** The list id column's value (STR/ADN InternalSequenceNumber, TR/FIR Title). */
+  workListKey?: string
   taskTitle: string
-  /** Task, work item and sibling-task text the shell already has (notes, checklist, summary). */
+  /** This task's notes, checklist, hours and the work item summary the shell has. */
   material: string
+  /** Every other task of the work item, newest first, with notes. */
+  otherTasks: string
   today: string
 }
 
-export interface AgentEntry { itemId: string; title: string; link: string }
+export interface AgentEquipment {
+  tag: string
+  functionalLocation: string
+  title: string
+  /** Equipment Context Log item, when the equipment is in the log. */
+  entryId: string
+  link: string
+  why: string
+}
 
 export interface AgentAnswer {
-  functionalLocation: string
+  scope: 'single' | 'multiple' | 'fleet'
+  equipment: AgentEquipment[]
+  fleetPrefix: string
   confidence: 'high' | 'medium' | 'low'
   reason: string
-  candidates: { functionalLocation: string; why: string }[]
-  entry: AgentEntry | null
-  equipmentSummary: string
-  period: { start: string; end: string } | null
+  workItemRead: boolean
+  focusArea: string
+  concernedFailures: string[]
   hypothesis: string
-  brief: string
+  period: { start: string; end: string } | null
+  equipmentSummary: string
+  background: string
+  lookFor: string
   toolCalls: string[]
 }
 
-const MAX_MATERIAL = 7000
+const MAX_MATERIAL = 4500
+const MAX_OTHERS = 4500
+const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n…(cut)` : s)
 
 export const buildAgentPrompt = (a: AgentInput) => {
-  const material = a.material.length > MAX_MATERIAL ? `${a.material.slice(0, MAX_MATERIAL)}\n…(cut)` : a.material
+  // A report can bring any kind string: unknown ones get the generic profile and no row read.
+  const study = (a.kind && STUDY[a.kind]) || STUDY.none
+  const list = a.kind ? WORK_LISTS[a.kind] : undefined
+  const readRow = list && (a.workItemId || a.workListKey)
+    ? (a.workItemId
+      ? `Read item ${a.workItemId} of list "${list.name}" (list id ${list.id}) on site ${EQUIPMENT_SITE}: its ${list.text}.`
+      : `Read the item of list "${list.name}" (list id ${list.id}) on the same site whose ${list.keyCol} is "${a.workListKey}": its ${list.text}.`)
+    : ''
   return [
-    `You are helping a reliability engineer start a failure analysis in FailSense. Today is ${a.today}.`,
+    `You are helping a reliability engineer start an analysis in FailSense. Today is ${a.today}.`,
+    `The study is ${study.what}`,
     ``,
-    `STEP 1 — Look up equipment context.`,
-    `Use your SharePoint tool on site ${EQUIPMENT_SITE} (hostname oxyinc.sharepoint.com, path sites/TotalProcessReliability),`,
-    `list "${EQUIPMENT_LIST}" (list id ${EQUIPMENT_LIST_ID}). Go straight to its items; do not list the site's lists.`,
-    `Columns: Title (equipment tag, e.g. 62-P-01001A), SAPFunctionalLocation (e.g. OS-BK053-MVC00-PWT-P01001A), AssetName, ParentTag,`,
-    `FacilityUnit, ProcessSystem, EquipmentClass, Criticality, ConfigurationRedundancy, Manufacturer, KeySpecifications,`,
-    `FunctionProcessContext, OperatingContext, DataGapsNotes, LogStatus.`,
-    `Make at most 2 list calls. First filter on the tag or functional location the task names (Title or SAPFunctionalLocation).`,
-    `If that finds nothing, list the items once and match by tag, asset name or process system.`,
+    `STEP 1 — Find the equipment the study is about.`,
+    `Trust the sources in this order: the work item itself, its subject, the earlier tasks, then the current task. The current task is`,
+    `often a follow-up step that does not name the equipment; never decide from it alone.`,
+    readRow ? `${readRow} Make this call first, even when the subject looks clear; it usually names the equipment.` : '',
+    `A study can cover one unit, several units (e.g. SG116 and SG113), or a whole class/fleet (e.g. "all OTSGs"): return every unit it covers.`,
+    `Never substitute a similar tag: SG129 is not SG116. If a named unit is not in the log, still return it with an empty entryId.`,
     ``,
-    `STEP 2 — Decide the functional location. Use the matched entry's SAPFunctionalLocation first.`,
-    `If no entry matches, reason it out from the task text and say so. Never invent a location: leave it empty rather than guess.`,
+    `STEP 2 — Look the equipment up in the SharePoint site ${EQUIPMENT_SITE} (hostname oxyinc.sharepoint.com, path`,
+    `sites/TotalProcessReliability), list "${EQUIPMENT_LIST}" (list id ${EQUIPMENT_LIST_ID}). Go straight to its items; do not list the site's lists.`,
+    `Columns: Title (equipment tag, e.g. 62-P-01001A), SAPFunctionalLocation, AssetName, ParentTag, FacilityUnit, ProcessSystem,`,
+    `EquipmentClass, Criticality, ConfigurationRedundancy, Manufacturer, KeySpecifications, FunctionProcessContext,`,
+    `OperatingContext, DataGapsNotes. Filter on the tag or functional location; for a fleet or when filtering finds nothing,`,
+    `list the items once and match by tag, asset name, class or process system. At most 3 tool calls in all.`,
+    `Use each entry's SAPFunctionalLocation. Never invent a location: leave it empty rather than guess.`,
     ``,
-    `STEP 3 — Write a short engineering brief for the FailSense analysis agent: the problem, the equipment and its service,`,
-    `relevant history from the entry and the task, what has been tried, and what the analysis should answer.`,
-    `One numbered point per line, at most 10 points. Do not invent facts; mark anything inferred with "(inferred)".`,
+    `STEP 3 — Frame the study for FailSense:`,
+    `- focusArea: ${study.focus}. Name the equipment.`,
+    `- concernedFailures: 1 to 6 of these exact names: ${FAILED_STATES.join(', ')}. Pick ${study.failures}.`,
+    `- hypothesis: one-line suspected cause, or empty. Mark it "(inferred)" unless the material states it.`,
+    `- background: at most 600 characters. The equipment, its service and configuration, what triggered the study and what was`,
+    `  already found or done. Plain sentences, facts only from the material and the log entries.`,
+    `- lookFor: at most 500 characters, numbered, one per line: the clues FailSense should search the maintenance history for`,
+    `  (e.g. repeat bearing replacements, alignment or balancing work, lubrication, coupling, base/grouting, process upsets,`,
+    `  repeats after a repair).`,
+    `- period: only if the material names a time window; otherwise null.`,
     ``,
-    `Period: give one only if the task names a time window; otherwise null.`,
-    ``,
-    `TASK`,
-    a.workKey ? `Work item: ${a.workKey}${a.workTitle ? ` — ${a.workTitle}` : ''}` : `Work item: (none)`,
-    `Task title: ${a.taskTitle}`,
-    material ? `\n${material}` : '',
+    `WORK ITEM: ${a.workKey ? `${a.workKey}${a.workTitle ? ` — ${a.workTitle}` : ''}` : '(none)'}`,
+    `CURRENT TASK: ${a.taskTitle}`,
+    a.material ? cut(a.material, MAX_MATERIAL) : '',
+    a.otherTasks ? `\nOTHER TASKS OF THIS WORK ITEM (newest first):\n${cut(a.otherTasks, MAX_OTHERS)}` : '',
     ``,
     `Reply with ONLY this JSON, no other text:`,
     `{`,
-    `  "functionalLocation": "best functional location, or empty string",`,
+    `  "scope": "single | multiple | fleet",`,
+    `  "equipment": [{"tag": "", "functionalLocation": "", "title": "asset name", "entryId": "log item ID or empty", "why": "where the material names it"}],`,
+    `  "fleetPrefix": "for a fleet: the literal functional-location prefix every member starts with (letters, digits and dashes only; no wildcards, braces or placeholders), else empty",`,
     `  "confidence": "high | medium | low",`,
-    `  "reason": "one sentence: how you chose it",`,
-    `  "candidates": [{"functionalLocation": "", "why": ""}],`,
-    `  "equipmentEntry": {"found": true, "itemId": "the item's numeric ID", "title": "its Title"},`,
-    `  "equipmentSummary": "key facts from the entry, one per line (service, criticality, redundancy, specifications, operating context, data gaps); empty if none found",`,
+    `  "reason": "one sentence: how you identified the equipment",`,
+    `  "workItemRead": "true only if one of your tool calls returned the work item's own list row",`,
+    `  "focusArea": "",`,
+    `  "concernedFailures": [""],`,
+    `  "hypothesis": "",`,
     `  "period": null,`,
-    `  "hypothesis": "one-line suspected failure mode, or empty",`,
-    `  "brief": "the numbered brief, one point per line",`,
+    `  "equipmentSummary": "key facts from the log entries, one per line (service, criticality, redundancy, specifications, operating context, data gaps); empty if none found",`,
+    `  "background": "",`,
+    `  "lookFor": "",`,
     `  "toolCalls": ["each tool you called, with what you searched for"]`,
     `}`,
-  ].join('\n')
+  ].filter(l => l !== '').join('\n')
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : '')
@@ -107,7 +201,9 @@ export const safeLink = (v: unknown) => {
 
 /** Numbered points the agent ran together on one line ("1. … 2. …") go one per line. */
 export const linePoints = (s: string) =>
-  s.includes('\n') ? s.trim() : s.replace(/\s+(?=\d{1,2}\.\s)/g, '\n').trim()
+  s.includes('\n') ? s.trim() : s.replace(/\s+(?=\d{1,2}[.)]\s)/g, '\n').trim()
+
+const STATE_BY_LOWER = new Map(FAILED_STATES.map(s => [s.toLowerCase(), s]))
 
 /** Reads the agent's reply: JSON object, or text with one inside (fenced or with notes around it). */
 export const parseAgentAnswer = (reply: unknown): AgentAnswer => {
@@ -119,25 +215,39 @@ export const parseAgentAnswer = (reply: unknown): AgentAnswer => {
     try { o = JSON.parse(text.slice(from, to + 1)) } catch { throw new Error('The agent did not answer in the expected form.') }
   }
   const r = o as Record<string, unknown>
-  const e = (r.equipmentEntry ?? {}) as Record<string, unknown>
-  const itemId = str(e.itemId)
-  const entry = e.found === true || e.found === 'true' ? { itemId, title: str(e.title), link: entryLink(itemId) || safeLink(e.link) } : null
+  const seen = new Set<string>()
+  const equipment = (Array.isArray(r.equipment) ? r.equipment : []).map(x => {
+    const e = (x ?? {}) as Record<string, unknown>
+    const entryId = str(e.entryId)
+    return { tag: str(e.tag), functionalLocation: str(e.functionalLocation), title: str(e.title), entryId, link: entryLink(entryId), why: str(e.why) }
+  }).filter(e => {
+    const k = (e.functionalLocation || e.tag).toLowerCase()
+    if (!k || seen.has(k)) return false
+    seen.add(k)
+    return true
+  }).slice(0, 30)
   const p = (r.period ?? null) as Record<string, unknown> | null
   const period = p && DATE.test(str(p.start)) && DATE.test(str(p.end)) && str(p.start) <= str(p.end)
     ? { start: str(p.start), end: str(p.end) } : null
   const conf = str(r.confidence).toLowerCase()
+  const sc = str(r.scope).toLowerCase()
+  const scope: AgentAnswer['scope'] = sc === 'fleet' ? 'fleet' : sc === 'multiple' || equipment.length > 1 ? 'multiple' : 'single'
   return {
-    functionalLocation: str(r.functionalLocation),
+    scope: sc === 'fleet' ? 'fleet' : scope,
+    equipment,
+    // A prefix FailSense can import by: literal characters only (seen: "OS-BK053-{SAT01,SAT02}-UST-0GENnnn").
+    fleetPrefix: sc === 'fleet' && /^[A-Z0-9][A-Z0-9-]{3,}$/i.test(str(r.fleetPrefix)) ? str(r.fleetPrefix) : '',
     confidence: conf === 'high' || conf === 'medium' ? conf : 'low',
     reason: str(r.reason),
-    candidates: (Array.isArray(r.candidates) ? r.candidates : [])
-      .map(c => ({ functionalLocation: str((c as Record<string, unknown>)?.functionalLocation), why: str((c as Record<string, unknown>)?.why) }))
-      .filter(c => c.functionalLocation),
-    entry: entry && (entry.title || entry.itemId) ? entry : null,
-    equipmentSummary: linePoints(str(r.equipmentSummary)),
-    period,
+    workItemRead: r.workItemRead === true || r.workItemRead === 'true',
+    focusArea: str(r.focusArea).slice(0, 200),
+    concernedFailures: [...new Set((Array.isArray(r.concernedFailures) ? r.concernedFailures : [])
+      .map(c => STATE_BY_LOWER.get(str(c).toLowerCase())).filter((c): c is string => !!c))].slice(0, 6),
     hypothesis: str(r.hypothesis),
-    brief: linePoints(str(r.brief)),
+    period,
+    equipmentSummary: linePoints(str(r.equipmentSummary)),
+    background: str(r.background),
+    lookFor: linePoints(str(r.lookFor)),
     toolCalls: (Array.isArray(r.toolCalls) ? r.toolCalls : []).map(str).filter(Boolean),
   }
 }
@@ -150,12 +260,21 @@ export const askToolAgent = async (flowUrl: string, input: AgentInput): Promise<
   return parseAgentAnswer(reply)
 }
 
-/** The context FailSense receives: the engineer's notes, the agent's parts, then the task material. */
-export const composeContext = (p: { engineer: string; brief: string; equipment: string; entry: AgentEntry | null; material: string }) => [
+/** The agent's two parts as one brief: FailSense's AI reads the first ~1500 characters of the notes. */
+export const briefOf = (a: Pick<AgentAnswer, 'background' | 'lookFor'>) => [
+  a.background ? `Background: ${a.background}` : '',
+  a.lookFor ? `Look for in the maintenance history:\n${a.lookFor}` : '',
+].filter(Boolean).join('\n')
+
+/**
+ * The context FailSense receives. Brief first: FailSense's AI prompts use the first 1500
+ * characters of the notes; the rest still travels with the request (and on to TPR Reporter).
+ */
+export const composeContext = (p: { engineer: string; brief: string; equipment: string; entries: { title: string; link: string }[]; material: string }) => [
+  p.brief.trim() ? `BRIEF\n${p.brief.trim()}` : '',
   p.engineer.trim() ? `ENGINEER'S NOTES\n${p.engineer.trim()}` : '',
-  p.brief.trim() ? `AGENT BRIEF (Multipurpose Agent, reviewed by the engineer)\n${p.brief.trim()}` : '',
-  p.equipment.trim() || p.entry
-    ? `EQUIPMENT CONTEXT${p.entry ? ` (${EQUIPMENT_LIST}: ${p.entry.title || `item ${p.entry.itemId}`}${p.entry.link ? `, ${p.entry.link}` : ''})` : ''}\n${p.equipment.trim()}`.trim()
+  p.equipment.trim() || p.entries.length
+    ? [`EQUIPMENT CONTEXT (${EQUIPMENT_LIST})`, ...p.entries.map(e => `- ${e.title}${e.link ? `: ${e.link}` : ''}`), p.equipment.trim()].filter(Boolean).join('\n')
     : '',
   p.material.trim() ? `TASK AND WORK ITEM\n${p.material.trim()}` : '',
 ].filter(Boolean).join('\n\n')
