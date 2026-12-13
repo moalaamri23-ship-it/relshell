@@ -479,10 +479,56 @@ export interface MailTip {
 export const NEEDS_V114 = 'Import AI Router v1.14 (Settings → Router Set-up) for the people picker and supervisor check.'
 const v114 = (e: unknown) => (isOldRouter(e) ? new RouterError(NEEDS_V114, 400, 'old_router') : e)
 
+const searchOnce = async (flowUrl: string, query: string): Promise<DirectoryUser[]> => {
+  const r = await routerCall<{ users?: DirectoryUser[] }>(flowUrl, { task: 'planner', op: 'user_search', query })
+  return Array.isArray(r.users) ? r.users : []
+}
+
+const normName = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]/g, '')
+
+/**
+ * The SharePoint people picker matches the query as a prefix of one field
+ * (display name, given name, surname, email), so "mohamed al amri" finds nothing
+ * when the directory name is "Al Amri, Mohamed S". Teams/Outlook use Microsoft
+ * Search, which matches words in any order. To match that, a query of several
+ * words is also sent in the directory's own shapes: "<surname>, <given>" for each
+ * split, and the OXY email form "<given>_<surname without spaces>". Hits are merged
+ * and kept only when every typed word appears in the name or email.
+ */
+export const peopleQueryVariants = (query: string): string[] => {
+  const q = query.trim().replace(/\s+/g, ' ')
+  const words = q.split(/[\s,]+/).filter(Boolean)
+  const out = [q]
+  if (words.length >= 2 && !q.includes('@')) {
+    for (let k = 1; k < words.length; k++) {
+      out.push(`${words.slice(k).join(' ')}, ${words.slice(0, k).join(' ')}`)
+    }
+    out.push(`${words[0]}_${words.slice(1).join('')}`)
+    out.push(`${words[words.length - 1]}_${words.slice(0, -1).join('')}`)
+  }
+  return [...new Set(out.map(s => s.toLowerCase()))].slice(0, 5)
+}
+
+export const matchesAllWords = (u: DirectoryUser, query: string): boolean => {
+  const hay = normName(`${u.title} ${u.email}`)
+  return query.split(/[\s,]+/).map(normName).filter(Boolean).every(w => hay.includes(w))
+}
+
 export const searchDirectoryUsers = async (flowUrl: string, query: string): Promise<DirectoryUser[]> => {
   try {
-    const r = await routerCall<{ users?: DirectoryUser[] }>(flowUrl, { task: 'planner', op: 'user_search', query })
-    return Array.isArray(r.users) ? r.users : []
+    const variants = peopleQueryVariants(query)
+    if (variants.length === 1) return await searchOnce(flowUrl, variants[0])
+    const results = await Promise.allSettled(variants.map(v => searchOnce(flowUrl, v)))
+    const ok = results.filter((r): r is PromiseFulfilledResult<DirectoryUser[]> => r.status === 'fulfilled')
+    if (!ok.length) throw (results[0] as PromiseRejectedResult).reason
+    const seen = new Map<string, DirectoryUser>()
+    for (const r of ok) for (const u of r.value) {
+      const id = (u.key || u.email || u.title).toLowerCase()
+      if (!seen.has(id)) seen.set(id, u)
+    }
+    const all = [...seen.values()]
+    const strict = all.filter(u => matchesAllWords(u, query))
+    return strict.length ? strict : all
   } catch (e) { throw v114(e) }
 }
 
