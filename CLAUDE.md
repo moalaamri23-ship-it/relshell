@@ -271,9 +271,12 @@ active plan (Management Platform 2026, TPR team) through router task `planner` (
   fills only what the engineer has not touched. Request: `functionalLocation` = first ticked (fleet: the prefix),
   `functionalLocations[]`, `equipmentScope`, `equipment[]`, `focusArea`, `concernedFailures`; `notes` =
   BRIEF / ENGINEER'S NOTES / EQUIPMENT CONTEXT (entry links) / TASK AND WORK ITEM (`composeContext`; FailSense's AI
-  reads the first 1500 characters). The multi-location fields need FailSense's matching change (session
-  "FailSense: accept multiple functional locations", 2026-12-13); older FailSense ignores them and uses
-  `functionalLocation`. Failure or no answer leaves the dialog working (regex location). Report mode asks too.
+  reads the first 2500 characters; the full notes, up to 4000, travel on to TPR Reporter in the hand-off's
+  `request`). FailSense accepts the multi-location fields since its commit f11cb8e (2026-12-13): it imports up to 4
+  locations separately, or for more than 4 that all start with `functionalLocation`, it imports by that prefix
+  and keeps only listed members, so a fleet must send the **narrowest** shared prefix (100k rows per window cap).
+  `equipment` entries without tag or title are dropped there. Contract: FailSense
+  `failsense-multi-location-contract.md`. Failure or no answer leaves the dialog working (regex location). Report mode asks too.
   **Open in FailSense** shows the FailSense frame and posts (origin-checked both ways):
   shell → `{cfg:'workRequest', request, fingerprint:{workItemId, taskId, requestedAt}}` (queued until FailSense's
   `{cfg:'workRequestReady'}`); FailSense → `{cfg:'workRequestAccepted', workItemId, projectId}` /

@@ -310,7 +310,7 @@ export const ToolLaunchDialog = ({ task, report, kind, row, loadDetails, sibling
               </div>
               {scope === 'fleet' && (
                 <label className="block text-[11px] font-bold text-slate-600">
-                  Common prefix <span className="font-normal text-slate-400">(sent as the main location; every member is sent too)</span>
+                  Common prefix <span className="font-normal text-slate-400">(the narrowest one all members share; sent as the main location, every member is sent too)</span>
                   <input value={prefix} onChange={e => { flTouched.current = true; setPrefix(e.target.value) }} placeholder="OS-BK053-OTSG" className="block mt-1 h-7 w-full px-2 text-xs font-mono font-normal rounded border border-slate-200 focus:outline-none focus:border-slate-400" />
                 </label>
               )}
@@ -387,10 +387,10 @@ export const ToolLaunchDialog = ({ task, report, kind, row, loadDetails, sibling
                         {!a.workItemRead && agentKind && <span className="text-amber-700"> The work item's own row was not read.</span>}
                       </div>
                       <label className="block text-[11px] font-bold text-slate-600">
-                        Brief <span className="font-normal text-slate-400">(background and what to look for; FailSense's AI reads the first 1500 characters of the context)</span>
+                        Brief <span className="font-normal text-slate-400">(background and what to look for; FailSense's AI reads the first 2500 characters of the context)</span>
                         <textarea value={brief} onChange={e => setBrief(e.target.value)} rows={7}
                           className="block mt-1 w-full px-2 py-1.5 text-xs font-normal rounded border border-slate-200 focus:outline-none focus:border-slate-400" />
-                        <span className={`block text-right font-normal ${brief.length + engineer.length > 1400 ? 'text-amber-700' : 'text-slate-400'}`}>{brief.length} characters</span>
+                        <span className={`block text-right font-normal ${brief.length + engineer.length > 2300 ? 'text-amber-700' : 'text-slate-400'}`}>{brief.length} characters</span>
                       </label>
                       <label className="block text-[11px] font-bold text-slate-600">
                         Equipment context <span className="font-normal text-slate-400">(from the log; edit before sending)</span>

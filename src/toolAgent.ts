@@ -169,7 +169,7 @@ export const buildAgentPrompt = (a: AgentInput) => {
     `{`,
     `  "scope": "single | multiple | fleet",`,
     `  "equipment": [{"tag": "", "functionalLocation": "", "title": "asset name", "entryId": "log item ID or empty", "why": "where the material names it"}],`,
-    `  "fleetPrefix": "for a fleet: the literal functional-location prefix every member starts with (letters, digits and dashes only; no wildcards, braces or placeholders), else empty",`,
+    `  "fleetPrefix": "for a fleet: the longest (narrowest) literal functional-location prefix every member starts with (letters, digits and dashes only; no wildcards, braces or placeholders), else empty",`,
     `  "confidence": "high | medium | low",`,
     `  "reason": "one sentence: how you identified the equipment",`,
     `  "workItemRead": "true only if one of your tool calls returned the work item's own list row",`,
@@ -260,14 +260,14 @@ export const askToolAgent = async (flowUrl: string, input: AgentInput): Promise<
   return parseAgentAnswer(reply)
 }
 
-/** The agent's two parts as one brief: FailSense's AI reads the first ~1500 characters of the notes. */
+/** The agent's two parts as one brief: FailSense's AI reads the first 2500 characters of the notes (FailSense f11cb8e; was 1500). */
 export const briefOf = (a: Pick<AgentAnswer, 'background' | 'lookFor'>) => [
   a.background ? `Background: ${a.background}` : '',
   a.lookFor ? `Look for in the maintenance history:\n${a.lookFor}` : '',
 ].filter(Boolean).join('\n')
 
 /**
- * The context FailSense receives. Brief first: FailSense's AI prompts use the first 1500
+ * The context FailSense receives. Brief first: FailSense's AI prompts use the first 2500
  * characters of the notes; the rest still travels with the request (and on to TPR Reporter).
  */
 export const composeContext = (p: { engineer: string; brief: string; equipment: string; entries: { title: string; link: string }[]; material: string }) => [
