@@ -1,23 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { checklistOf, fmtHours, hoursOf, today, type PlannerTask, type TaskDetails } from '../planner'
-import { refFromTitle, stripStatusLine, titleWithoutRef, type WorkKind, type WorkKindId, type WorkRow } from '../workLogs'
+import { useToolContext, type ToolContextProps } from './useToolContext'
+import { useEffect, useRef, useState } from 'react'
+import { today } from '../planner'
 import { addToolLink, onToolReply, openInFailSense, type ToolLink, type WorkRequest } from '../toolPorts'
-import { replyReporterTool, showReporter, type ReporterToolRequest } from '../tprReporter'
+import { replyReporterTool, showReporter } from '../tprReporter'
 import { askToolAgent, briefOf, composeContext, EQUIPMENT_LIST, FAILED_STATES, type AgentAnswer } from '../toolAgent'
 
-interface Props {
-  /** Started from a My Work task… */
-  task?: PlannerTask
-  /** …or from an open TPR report (no task: the project is linked to the report's key). */
-  report?: ReporterToolRequest
-  /** The work item the task belongs to, when it carries an id. */
-  kind?: WorkKind
-  row?: WorkRow
-  loadDetails?: (ids: string[]) => Promise<Map<string, TaskDetails | null>>
-  /** The other tasks of the same work item: their titles and notes go to the agent. */
-  siblings?: PlannerTask[]
-  /** Router URL for the Multipurpose Agent look-up; without it the dialog works as before. */
-  flowUrl?: string
+interface Props extends ToolContextProps {
   onClose: () => void
   onLinked: (link: ToolLink) => void
 }
@@ -25,14 +13,8 @@ interface Props {
 /** A functional location such as "OS-BK053-LOT03": letters, then two or more dash-joined parts. */
 const FL_RE = /\b[A-Z]{2,4}(?:-[A-Z0-9]{2,}){2,}\b/
 
-/** Other tasks whose notes go to the agent (newest first); every title goes regardless. */
-const NOTES_FOR = 8
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s)
-
 /** One location in the study. `on` = sent; unticked rows stay visible so a wrong pick is one click. */
 interface EquipRow { fl: string; tag?: string; title?: string; link?: string; why?: string; on: boolean }
-
-const newest = (t: PlannerTask) => t.createdDateTime ?? ''
 
 const yearAgo = () => {
   const d = new Date()
@@ -46,11 +28,8 @@ const yearAgo = () => {
  * answers with its id, which is kept against the task on this device.
  */
 export const ToolLaunchDialog = ({ task, report, kind, row, loadDetails, siblings, flowUrl, onClose: close, onLinked }: Props) => {
-  const rq = report?.request
-  const [details, setDetails] = useState<TaskDetails | null | undefined>(report ? null : undefined)
-  const taskTitle = task ? titleWithoutRef(task.title) : rq?.title ?? ''
-  // The work item's id comes from the task title, even when its row is not loaded; a report brings its key.
-  const workKey = report?.key ?? row?.key ?? (task ? refFromTitle(task.title)?.label : undefined)
+  const { rq, details, taskTitle, workKey, context, siblingText, ready, agentKind, agentInput } =
+    useToolContext({task, report, kind, row, loadDetails, siblings})
   const workItemId = workKey ?? `task:${task?.id ?? ''}`
   const [name, setName] = useState(report ? rq!.title : workKey ? `${workKey} · ${taskTitle}` : task?.title ?? '')
   const [reportType, setReportType] = useState<string>(rq?.reportType ?? report?.kind ?? kind?.id ?? '')
@@ -80,38 +59,6 @@ export const ToolLaunchDialog = ({ task, report, kind, row, loadDetails, sibling
   // One answer per request: a second reply before the dialog closes is ignored.
   const answered = useRef(false)
 
-  // Every other task of the work item, newest first. The equipment is often named only in an earlier one.
-  const sibs = useMemo(() => (siblings ?? []).filter(s => s.id !== task?.id)
-    .sort((a, b) => newest(b).localeCompare(newest(a))), [siblings, task?.id])
-  const [sibDetails, setSibDetails] = useState<Map<string, TaskDetails | null> | undefined>(sibs.length ? undefined : new Map())
-
-  useEffect(() => {
-    if (task && loadDetails) loadDetails([task.id]).then(m => setDetails(m.get(task.id) ?? null)).catch(() => setDetails(null))
-    const withNotes = sibs.slice(0, NOTES_FOR).map(s => s.id)
-    if (withNotes.length && loadDetails) loadDetails(withNotes).then(setSibDetails).catch(() => setSibDetails(new Map()))
-    else setSibDetails(new Map())
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Context sent along: the work item's summary, the task's notes, checklist and hours.
-  const context = useMemo(() => {
-    if (report) return rq?.context ?? ''
-    const { item, hours } = hoursOf(details ?? null)
-    const checklist = checklistOf(details ?? null).filter(i => i.id !== item?.id)
-    return [
-      row?.summary ? `Work item ${row.key}${row.title ? ` (${row.title})` : ''}:\n${stripStatusLine(row.summary)}` : row?.title ? `Work item ${row.key}: ${row.title}` : '',
-      details?.description ? `Task notes:\n${details.description}` : '',
-      checklist.length ? `Checklist:\n${checklist.map(i => `- [${i.isChecked ? 'x' : ' '}] ${i.title}`).join('\n')}` : '',
-      hours !== undefined ? `Hours spent: ${fmtHours(hours)}` : '',
-    ].filter(Boolean).join('\n\n')
-  }, [details, row, report, rq?.context])
-
-  // The other tasks of the work item: the agent reads them (not sent to FailSense as is).
-  const siblingText = useMemo(() => !sibDetails ? '' : sibs.map(s => {
-    const notes = sibDetails.get(s.id)?.description?.trim()
-    const when = s.createdDateTime ? ` [${s.createdDateTime.slice(0, 10)}]` : ''
-    return `- ${titleWithoutRef(s.title)}${when}${(s.percentComplete ?? 0) >= 100 ? ' (done)' : ''}${notes ? `: ${clip(notes.replace(/\s+/g, ' '), 900)}` : ''}`
-  }).join('\n'), [sibDetails, sibs])
-
   // A functional location found in the titles or notes prefills the list once (the agent may replace it).
   useEffect(() => {
     if (flTouched.current) return
@@ -126,17 +73,10 @@ export const ToolLaunchDialog = ({ task, report, kind, row, loadDetails, sibling
   const [brief, setBrief] = useState('')
   const [equipment, setEquipment] = useState('')
   const [showRead, setShowRead] = useState(false)
-  const agentKind = (kind?.id ?? report?.kind) as WorkKindId | undefined
   const hypTouched = useRef(!!rq?.hypothesis)
   const periodTouched = useRef(!!rq?.period)
   const run = useRef(0)
-  const ready = details !== undefined && sibDetails !== undefined
   const canAsk = !!flowUrl && /^https:\/\//i.test(flowUrl.trim())
-
-  const agentInput = {
-    kind: agentKind, workKey, workTitle: row?.title ?? undefined, workItemId: row?.Id ?? report?.itemId,
-    taskTitle, material: context, otherTasks: siblingText, today: today(),
-  }
 
   const askAgent = () => {
     if (!canAsk) return
