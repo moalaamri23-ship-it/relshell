@@ -3,8 +3,9 @@ import { putVibration } from './handoffStore'
 import { openReporterAnalysis, replyReporterTool, showReporter, type ReporterToolRequest } from './tprReporter'
 
 export const ODS = 'pro-ods-simulator'
-const origin = new URL(DEFAULT_APPS.find(a => a.id === ODS)!.url).origin
-type Launch = { key: string; kind: string; itemId?: number; taskId?: string; requestId?: string; request: ReporterToolRequest['request'] }
+export const vibrationOrigin = new URL(DEFAULT_APPS.find(a => a.id === ODS)!.url).origin
+const origin = vibrationOrigin
+export type Launch = { key: string; kind: string; itemId?: number; taskId?: string; requestId?: string; request: ReporterToolRequest['request'] & { equipment?: object } }
 type Session = Launch & { projectId: string }
 let active: Session | undefined
 let pending: Session | undefined
@@ -21,7 +22,7 @@ function sendRequest(s: Session) {
     fingerprint: { workItemId: s.key, taskId: s.taskId, origin: s.requestId ? 'report' : 'task' },
     request: { ...s.request, reportType: s.kind } }, origin)
 }
-function decline(s: Launch, reason: string) {
+export function decline(s: Launch, reason: string) {
   if (s.requestId) {
     replyReporterTool({ tpr: 'toolDeclined', tool: ODS, key: s.key, requestId: s.requestId, reason })
     showReporter()

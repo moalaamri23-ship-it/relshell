@@ -6,7 +6,8 @@ import { CreateWorkDialog } from './CreateWorkDialog'
 import { AddTaskDialog, type NewWorkCarry } from './AddTaskDialog'
 import { ToolLaunchDialog } from './ToolLaunchDialog'
 import { VibrationResult } from './VibrationResult'
-import { ODS, startVibration } from '../vibration'
+import { ODS, type Launch } from '../vibration'
+import { VibrationLaunchDialog } from './VibrationLaunchDialog'
 import { onReporterTool, type ReporterToolRequest } from '../tprReporter'
 import { ToolUpdateDialog } from './ToolUpdateDialog'
 import { linksForTask, onToolStatus, onWorkUpdate, showFailSense, stageChip, statusOf, TOOLS, type ToolLink, type WorkUpdate } from '../toolPorts'
@@ -147,8 +148,9 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
   const [toolUpdate, setToolUpdate] = useState<WorkUpdate | null>(null)
   useEffect(() => onWorkUpdate(setToolUpdate), [])
   // TPR Reporter asked to start FailSense from a report: the same dialog, linked to the report.
+  const [vibrationLaunch, setVibrationLaunch] = useState<Launch | null>(null)
   const [reportTool, setReportTool] = useState<ReporterToolRequest | null>(null)
-  useEffect(() => onReporterTool(r => r.tool === ODS ? startVibration(r) : setReportTool(r)), [])
+  useEffect(() => onReporterTool(r => r.tool === ODS ? setVibrationLaunch(r) : setReportTool(r)), [])
   // A FailSense stage report re-renders the cards' chips.
   useEffect(() => onToolStatus(() => setToolRev(v => v + 1)), [])
   const dataRef = useRef(data)
@@ -826,7 +828,7 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
                               if (tool.id !== ODS) return setLaunching(t)
                               const ref = refFromTitle(t.title)
                               const row = ref && works.get(ref.key)
-                              startVibration({ taskId:t.id, key:row?.key ?? ref?.label ?? 'task:' + t.id,
+                              setVibrationLaunch({ taskId:t.id, key:row?.key ?? ref?.label ?? 'task:' + t.id,
                                 kind:ref?.kind ?? 'study', itemId:row?.Id,
                                 request:{title:t.title, context:[row?.title,d?.description].filter(Boolean).join('\n')} }) }}
                             className="w-full px-3 py-1.5 text-left text-xs flex items-center justify-between text-slate-800 hover:bg-slate-50 disabled:text-slate-400 disabled:hover:bg-white">
@@ -1266,6 +1268,7 @@ export const PlannerView = ({ flowUrl, onOpenSettings }: Props) => {
         />
       )}
 
+      {vibrationLaunch && <VibrationLaunchDialog launch={vibrationLaunch} close={() => setVibrationLaunch(null)} />}
       {reportTool && (
         <ToolLaunchDialog
           key={reportTool.requestId}
