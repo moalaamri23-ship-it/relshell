@@ -1,3 +1,4 @@
+import { storageGet, storageSet } from './safeStorage'
 import { SHARED_SETTINGS_KEY } from './constants'
 
 /**
@@ -20,7 +21,7 @@ export const EMPTY_SHARED: SharedSettings = { aiRouterUrl: '', engineerEmail: ''
 
 export const loadShared = (): SharedSettings => {
   try {
-    const raw = localStorage.getItem(SHARED_SETTINGS_KEY)
+    const raw = storageGet(SHARED_SETTINGS_KEY)
     if (raw) {
       const v = JSON.parse(raw) as Partial<SharedSettings>
       return {
@@ -33,7 +34,7 @@ export const loadShared = (): SharedSettings => {
 }
 
 export const saveShared = (s: SharedSettings) => {
-  try { localStorage.setItem(SHARED_SETTINGS_KEY, JSON.stringify(s)) } catch { /* ignore */ }
+  storageSet(SHARED_SETTINGS_KEY, JSON.stringify(s))
 }
 
 /** The message sent to an app; blank fields are left out. */

@@ -1,3 +1,4 @@
+import { storageGet, storageSet } from './safeStorage'
 import { IDENTITY_KEY } from './constants'
 
 /**
@@ -92,7 +93,7 @@ export const fetchProfileName = async (flowUrl: string, email: string): Promise<
 /** The last identity Teams gave, so the greeting shows before Teams answers. */
 export const loadIdentity = (): Identity | null => {
   try {
-    const raw = localStorage.getItem(IDENTITY_KEY)
+    const raw = storageGet(IDENTITY_KEY)
     if (!raw) return null
     const v = JSON.parse(raw) as Partial<Identity>
     if (typeof v.email !== 'string' || !EMAIL_RE.test(v.email)) return null
@@ -103,5 +104,5 @@ export const loadIdentity = (): Identity | null => {
 }
 
 export const saveIdentity = (id: Identity) => {
-  try { localStorage.setItem(IDENTITY_KEY, JSON.stringify(id)) } catch { /* ignore */ }
+  storageSet(IDENTITY_KEY, JSON.stringify(id))
 }

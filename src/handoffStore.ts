@@ -8,6 +8,8 @@
  * FailSense with workHandoffRejected rather than pretending it was kept.
  */
 
+import { HANDOFFS, openHubDb } from './hubDb'
+
 export interface StoredHandoff {
   workItemId: string
   handoffId: string
@@ -17,19 +19,8 @@ export interface StoredHandoff {
   bundle: object
 }
 
-const DB = 'reliability-hub'
-const STORE = 'handoffs'
-
-const open = () => new Promise<IDBDatabase>((resolve, reject) => {
-  let req: IDBOpenDBRequest
-  try { req = indexedDB.open(DB, 1) } catch (e) { reject(e); return }
-  req.onupgradeneeded = () => {
-    if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE, { keyPath: 'workItemId' })
-  }
-  req.onsuccess = () => resolve(req.result)
-  req.onerror = () => reject(req.error ?? new Error('IndexedDB did not open'))
-  req.onblocked = () => reject(new Error('IndexedDB is blocked'))
-})
+const STORE = HANDOFFS
+const open = openHubDb
 
 const run = async <T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>) => {
   const db = await open()

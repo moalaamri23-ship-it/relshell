@@ -383,7 +383,12 @@ Follows the **reliability_app_UI** skill spec with a dark-launcher override:
 - Built-in app icons: FMECA Studio, SAP Auditor, Pro ODS Simulator and RCM Studio show shipped SVGs from `public/app-icons/<id>.svg` (`BUILTIN_ICONS` in `constants.ts`) and never probe the app's favicon. One family: muted tinted-slate squircle (rx 27 on 120), off-white glyph, one quiet accent, no glow or rainbow colours (user rejected vibrant/purple)
 - Favicons (all other apps): `localStorage["reliability-hub-favicon-{url}"]` — set on successful `<img>` load, updated in background on every tile click
 - No external state library; plain `useState` + `localStorage` write-through
-- **Never touch `localStorage` directly** — use `src/safeStorage.ts` (`storageGet/Set/Remove`) or a try/catch. In Teams the shell is a third-party frame; when the host blocks third-party storage, reading `window.localStorage` throws `SecurityError`, and a read during render blanked the whole tab (AppTile favicon cache, fixed 2026-11-14). Works in Edge because top-level is first-party.
+- **Storage is IndexedDB** (since 14 Dec 2026): the `localStorage["…"]` keys named in this file now live under the same
+  names in IndexedDB `reliability-hub` / `kv` (v2; `handoffs` is the other store, both opened only via `src/hubDb.ts`).
+  `safeStorage.ts` keeps a sync in-memory copy loaded by `initStorage()` before the first render (main.tsx); on the first
+  run it moves the old localStorage keys over, reads them back, then removes them. If IndexedDB cannot open it stays on
+  localStorage as before.
+- **Never touch `localStorage` or the `kv` store directly** — use `src/safeStorage.ts` (`storageGet/Set/Remove`). In Teams the shell is a third-party frame; when the host blocks third-party storage, reading `window.localStorage` throws `SecurityError`, and a read during render blanked the whole tab (AppTile favicon cache, fixed 2026-11-14). Works in Edge because top-level is first-party.
 - Startup never shows a blank page: `StartupErrorBoundary` (`src/components/StartupError.tsx`) wraps `<App>` with an error + Retry screen, and `index.html` holds a boot placeholder that turns into "did not load" + Retry after 15 s if the bundle never renders.
 
 ## Embedded Apps (Cloudflare Workers)
