@@ -168,7 +168,8 @@ export default function App() {
       const live = getLiveTeamsUser()
       if (!live) setBackupState('off-no-teams')
       else if (OXY_TENANT_ID && live.tenantId.toLowerCase() !== OXY_TENANT_ID.toLowerCase()) setBackupState('off-no-teams', 'Not an OXY Teams account')
-      else setBackupState('locked', 'Backup upload is not switched on yet; changes wait on this device')
+      else setBackupState('locked', 'Backup upload is not switched on yet; changes wait on this device.' +
+        (OXY_TENANT_ID ? '' : ` Teams tenant: ${live.tenantId}`))
       let held = loadIdentity()
       if (id) {
         setInTeams(true)
