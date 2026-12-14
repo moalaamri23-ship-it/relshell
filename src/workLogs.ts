@@ -52,6 +52,8 @@ export interface WorkKind {
   closedDate: boolean
   /** Close needs the TPR Reporter report attached to the row first (STR, TR, FIR). */
   report: boolean
+  /** Close may instead be backed by a file the engineer attaches or by supporting emails (STR). */
+  altEvidence?: boolean
   /**
    * Column internal names a new row is filled through (v1.13 `work_create`); they
    * mirror WORK_KINDS in the router. `key` is never written: the list's own workflow
@@ -72,7 +74,7 @@ export const WORK_KINDS: WorkKind[] = [
     closeStatuses: ['Completed'],
     closedStatuses: ['Completed', 'Cancelled'],
     startStatuses: ['Waiting TPR Action'], working: 'In-Progress',
-    closedDate: false, report: true,
+    closedDate: false, report: true, altEvidence: true,
     cols: { key: 'InternalSequenceNumber', subject: 'Title', status: 'Status', hours: 'Engineering_x0020_Hours', summary: 'Description' },
   },
   {

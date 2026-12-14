@@ -247,6 +247,13 @@ active plan (Management Platform 2026, TPR team) through router task `planner` (
   `{tpr:'cancel'}`, which also hide it. The reporter attaches the file itself (router `work_attach`), which changes
   the row's version, so the dialog reloads the row before Close writes (else 409). Its `summary` becomes the last
   point of an STR Description or fills an empty FIR Close Out.
+- **STR can close on other evidence** (`altEvidence` on WorkKind, `src/closeEvidence.ts`): besides Create report, Close
+  offers **Attach file** (any file ≤ 10 MB → router `work_attach`, `replace: true`) and **Find supporting emails**: the
+  Multipurpose Agent (`chat`, tier `tools`, `useTools`) searches the engineer's Outlook mail (read only, ≤ 4 calls) by
+  every spelling of the id and the subject, and answers `{mailTool, emails:[{subject, from, to, date, excerpt, why,
+  link}], note, toolCalls}` (links kept only on Outlook/Office hosts). The engineer ticks emails; they are attached as one
+  text file `<key> supporting emails.txt`. Either way the row then has an attachment, which is what Close checks. If the
+  agent has no mail tool it says so (`mailTool: false`) and the panel points to Attach file.
 - **Tools from a task** (`ToolLaunchDialog.tsx`, `src/toolPorts.ts`): an open task's expanded card has **Tools ▾**
   (FailSense; FMECA Studio / RCM Studio listed as "soon"). FailSense opens a dialog prefilled from the task and its
   work item: project name `<work id> · <task title>`, report type = the work kind, functional location found in the

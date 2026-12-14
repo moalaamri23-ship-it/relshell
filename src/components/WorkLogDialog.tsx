@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { attachWorkFile, findSupportingMail, mailEvidenceFile, MAX_ATTACH_BYTES, safeFileName, type MailAnswer } from '../closeEvidence'
 import { getHandoff } from '../handoffStore'
 import { checklistOf, fmtHours, hoursOf, isDone, today, RouterError, type PlannerTask, type TaskDetails } from '../planner'
 import { onReporterReply, openReporter, reporterAvailable } from '../tprReporter'
@@ -39,6 +40,8 @@ const logStatus = (kind: WorkKind, current: string) =>
  * report" opens TPR Reporter with the row and its tasks; once it has attached the
  * file the row is read again (attaching changes its version, so Close writes with
  * the fresh etag) and the report's summary pre-fills the Description / Close Out.
+ * An STR (`altEvidence`) may instead be backed by a file the engineer attaches, or by
+ * supporting emails the tool agent finds in their mailbox (attached as one text file).
  */
 export const WorkLogDialog = ({ flowUrl, kind, mode, row: initialRow, tasks, loadDetails, reloadRow, onClose, onSaved, initialNotes, initialHours, initialPicked }: Props) => {
   const closing = mode === 'close'
@@ -70,6 +73,10 @@ export const WorkLogDialog = ({ flowUrl, kind, mode, row: initialRow, tasks, loa
   }, [initialRow.key])
   const [reportBusy, setReportBusy] = useState(false)
   const attached = !!row.attachments || !!reportFile
+  const alt = needsReport && !!kind.altEvidence
+  const [attachBusy, setAttachBusy] = useState(false)
+  const fileInput = useRef<HTMLInputElement>(null)
+  const [mail, setMail] = useState<{ busy: boolean; answer?: MailAnswer; picked: Set<number> }>({ busy: false, picked: new Set() })
   const rowRef = useRef(row)
   rowRef.current = row
 
@@ -192,6 +199,57 @@ export const WorkLogDialog = ({ flowUrl, kind, mode, row: initialRow, tasks, loa
     }
   }
 
+  /** Attach evidence the engineer chose, then read the row again (attaching changes its version). */
+  const attachEvidence = async (name: string, bytes: Uint8Array) => {
+    setAttachBusy(true)
+    setError('')
+    try {
+      await attachWorkFile(flowUrl, kind, rowRef.current, name, bytes)
+      setReportFile(name)
+      const fresh = await reloadRow().catch(() => undefined)
+      if (fresh) setRow(fresh)
+      return true
+    } catch (e) {
+      setError(`Could not attach ${name}: ${(e as Error).message}`)
+      return false
+    } finally {
+      setAttachBusy(false)
+    }
+  }
+
+  const pickFile = async (f: File | undefined) => {
+    if (!f) return
+    if (f.size > MAX_ATTACH_BYTES) { setError('The file is larger than 10 MB, the most the list takes.'); return }
+    await attachEvidence(safeFileName(f.name) || 'evidence', new Uint8Array(await f.arrayBuffer()))
+  }
+
+  const searchMail = async () => {
+    setMail({ busy: true, picked: new Set() })
+    setError('')
+    try {
+      const answer = await findSupportingMail(flowUrl, {
+        kind, row, tasks, notes, summary: usesSummary ? summary : (row.summary ?? ''), today: today(),
+      })
+      setMail({ busy: false, answer, picked: new Set(answer.emails.map((_, i) => i)) })
+    } catch (e) {
+      setMail({ busy: false, picked: new Set() })
+      setError(`Mail search failed: ${(e as Error).message}`)
+    }
+  }
+
+  const attachMail = async () => {
+    const chosen = (mail.answer?.emails ?? []).filter((_, i) => mail.picked.has(i))
+    if (!chosen.length) return
+    const { name, bytes } = mailEvidenceFile(kind, row, chosen)
+    if (await attachEvidence(name, bytes)) setMail({ busy: false, picked: new Set() })
+  }
+
+  const toggleMail = (i: number) => setMail(m => {
+    const picked = new Set(m.picked)
+    if (picked.has(i)) picked.delete(i); else picked.add(i)
+    return { ...m, picked }
+  })
+
   const toggle = (id: string) => setPicked(prev => {
     const next = new Set(prev)
     if (next.has(id)) next.delete(id); else next.add(id)
@@ -224,12 +282,14 @@ export const WorkLogDialog = ({ flowUrl, kind, mode, row: initialRow, tasks, loa
             <div className={`px-3 py-2.5 rounded border flex items-center gap-3 ${attached ? 'border-emerald-200 bg-emerald-50' : 'border-slate-200 bg-slate-50'}`}>
               <div className="flex-1 min-w-0 text-xs">
                 <div className={`font-bold ${attached ? 'text-emerald-800' : 'text-slate-700'}`}>
-                  {attached ? 'Report attached' : 'Report needed'}
+                  {attached ? (alt ? 'Evidence attached' : 'Report attached') : (alt ? 'Report or evidence needed' : 'Report needed')}
                 </div>
                 <div className={attached ? 'text-emerald-700 truncate' : 'text-slate-500'}>
                   {attached
                     ? (reportFile ? reportFile : `The ${noun} row already has an attachment.`)
-                    : `Closing ${/^[AEFHILMNORSX]/.test(noun) ? 'an' : 'a'} ${noun} needs its report attached to the row. TPR Reporter builds it from the tasks${usesSummary ? ' you pick below' : ''} and attaches it.`}
+                    : alt
+                      ? `Closing ${/^[AEFHILMNORSX]/.test(noun) ? 'an' : 'a'} ${noun} needs evidence on the row: the TPR report, a file you attach (e.g. the reply you sent), or the emails that answered it.`
+                      : `Closing ${/^[AEFHILMNORSX]/.test(noun) ? 'an' : 'a'} ${noun} needs its report attached to the row. TPR Reporter builds it from the tasks${usesSummary ? ' you pick below' : ''} and attaches it.`}
                 </div>
                 {analysisAt && (
                   <div className="text-teal-700 mt-0.5">
@@ -237,10 +297,80 @@ export const WorkLogDialog = ({ flowUrl, kind, mode, row: initialRow, tasks, loa
                   </div>
                 )}
               </div>
-              <button onClick={createReport} disabled={!!busy || reportBusy || !reporterAvailable()}
-                className={`h-8 px-3 rounded text-xs font-bold shrink-0 disabled:opacity-50 ${attached ? 'border border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-100' : 'bg-slate-900 text-white hover:bg-slate-800'}`}>
-                {reportBusy ? 'In TPR Reporter…' : attached ? 'New report' : 'Create report'}
-              </button>
+              <div className="flex flex-wrap justify-end gap-1.5 shrink-0">
+                {alt && (
+                  <>
+                    <input ref={fileInput} type="file" className="hidden"
+                      onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; void pickFile(f) }} />
+                    <button onClick={() => fileInput.current?.click()} disabled={!!busy || reportBusy || attachBusy || mail.busy}
+                      className="h-8 px-3 rounded text-xs font-bold border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-50">
+                      {attachBusy && !mail.answer ? 'Attaching…' : 'Attach file'}
+                    </button>
+                    <button onClick={searchMail} disabled={!!busy || reportBusy || attachBusy || mail.busy}
+                      title="The tool agent searches your Outlook mail for the emails that answered this item"
+                      className="h-8 px-3 rounded text-xs font-bold border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-50">
+                      {mail.busy ? 'Searching mail… (up to 2 min)' : 'Find supporting emails'}
+                    </button>
+                  </>
+                )}
+                <button onClick={createReport} disabled={!!busy || reportBusy || attachBusy || mail.busy || !reporterAvailable()}
+                  className={`h-8 px-3 rounded text-xs font-bold disabled:opacity-50 ${attached ? 'border border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-100' : 'bg-slate-900 text-white hover:bg-slate-800'}`}>
+                  {reportBusy ? 'In TPR Reporter…' : attached ? 'New report' : 'Create report'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {stage === 'edit' && alt && mail.answer && (
+            <div className="rounded border border-slate-200">
+              <div className="px-3 py-2 border-b border-slate-100 flex items-center gap-2">
+                <div className="flex-1 min-w-0 text-xs">
+                  <div className="font-bold text-slate-700">Supporting emails ({mail.answer.emails.length})</div>
+                  <div className="text-slate-500">
+                    {!mail.answer.mailTool ? 'The tool agent has no access to your mail. Attach the reply as a file instead.'
+                      : mail.answer.note || (mail.answer.emails.length ? 'Tick the emails that show the response.' : 'No email about this item was found.')}
+                  </div>
+                </div>
+                <button onClick={() => setMail({ busy: false, picked: new Set() })} disabled={attachBusy}
+                  className="text-slate-400 hover:text-slate-700 text-base leading-none px-1">×</button>
+              </div>
+              {mail.answer.emails.length > 0 && (
+                <div className="max-h-72 overflow-y-auto scroll-thin divide-y divide-slate-100">
+                  {mail.answer.emails.map((e, i) => (
+                    <label key={i} className="flex items-start gap-2 px-3 py-2 text-xs cursor-pointer hover:bg-slate-50">
+                      <input type="checkbox" className="mt-0.5" checked={mail.picked.has(i)} onChange={() => toggleMail(i)} />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-baseline gap-2">
+                          <span className="font-semibold text-slate-800 truncate">{e.subject || '(no subject)'}</span>
+                          <span className="text-slate-400 shrink-0">{e.date}</span>
+                          {e.link && (
+                            <a href={e.link} target="_blank" rel="noopener noreferrer" onClick={ev => ev.stopPropagation()}
+                              className="text-brand-600 hover:underline shrink-0">open ↗</a>
+                          )}
+                        </div>
+                        {e.from && <div className="text-slate-500 truncate">{e.from}{e.to ? ` → ${e.to}` : ''}</div>}
+                        {e.why && <div className="text-teal-700">{e.why}</div>}
+                        {e.excerpt && <div className="mt-1 text-slate-600 whitespace-pre-wrap line-clamp-4">{e.excerpt}</div>}
+                      </div>
+                    </label>
+                  ))}
+                </div>
+              )}
+              {mail.answer.toolCalls.length > 0 && (
+                <details className="px-3 py-1.5 border-t border-slate-100 text-[11px] text-slate-400">
+                  <summary className="cursor-pointer">What the agent searched</summary>
+                  <ul className="mt-1 list-disc pl-4">{mail.answer.toolCalls.map((c, i) => <li key={i}>{c}</li>)}</ul>
+                </details>
+              )}
+              {mail.answer.emails.length > 0 && (
+                <div className="px-3 py-2 border-t border-slate-100 flex items-center justify-end gap-2">
+                  <span className="text-[11px] text-slate-400 mr-auto">Attached to the row as one text file.</span>
+                  <button onClick={attachMail} disabled={!!busy || attachBusy || mail.picked.size === 0}
+                    className="h-8 px-3 rounded text-xs font-bold bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50">
+                    {attachBusy ? 'Attaching…' : `Attach ${mail.picked.size} email${mail.picked.size === 1 ? '' : 's'} as evidence`}
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
