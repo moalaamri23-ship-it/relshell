@@ -250,7 +250,8 @@ active plan (Management Platform 2026, TPR team) through router task `planner` (
 - **STR can close on other evidence** (`altEvidence` on WorkKind, `src/closeEvidence.ts`): besides Create report, Close
   offers **Attach file** (any file ≤ 10 MB → router `work_attach`, `replace: true`) and **Find supporting emails**: the
   Multipurpose Agent (`chat`, tier `tools`, `useTools`) searches the engineer's Outlook mail (read only, ≤ 4 calls) by
-  every spelling of the id and the subject, and answers `{mailTool, emails:[{subject, from, to, date, excerpt, why,
+  **topic, not the id** (equipment, problem, words from subject/summary/tasks), in the **study period** first
+  (`studyPeriod`: row start or first task − 7 d → last finished task + 7 d, or today while tasks are open), and answers `{mailTool, emails:[{subject, from, to, date, excerpt, why,
   link}], note, toolCalls}` (links kept only on Outlook/Office hosts). The engineer ticks emails; they are attached as one
   text file `<key> supporting emails.txt`. Either way the row then has an attachment, which is what Close checks. If the
   agent has no mail tool it says so (`mailTool: false`) and the panel points to Attach file.
