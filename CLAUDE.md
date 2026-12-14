@@ -342,6 +342,14 @@ active plan (Management Platform 2026, TPR team) through router task `planner` (
   They are absolutely positioned on the card's top-right edge so the card never grows; the card reserves
   `stickyReserve(n)` px on the right. A blank note peeks from the right edge on hover to add one.
 
+## Backup (in progress, 14 Dec 2026)
+
+Shell backs up every built-in app's data, encrypted, to SharePoint `TotalProcessReliability/Shared Documents/
+Reliability Shell Backups`, only inside Teams. Shell orchestrates; each app moves its storage to IndexedDB, keeps a
+journal and speaks `backupHello / backupPut / backupAck / backupRestore / backupState`. The whole contract (messages,
+file layout, encryption, 8-digit PIN, load caps, supervisor reset) is `docs/backup-protocol.md`: change it only from
+a Shell session.
+
 ## Install page (PWA)
 
 `/downloadapp` is `public/downloadapp.html`, a static page shared in Teams so
