@@ -160,10 +160,9 @@ the supervisor can find a person.
   12-byte IV. A GCM tag failure means reject the file.
 - After the first unlock on a device, Shell keeps the data key in its own IndexedDB, so the PIN is asked only on a
   new device or after the cache is cleared. It stays extractable so a forgotten PIN can be replaced on a device
-  that is still unlocked (**proposed, awaiting the user's OK**; otherwise non-extractable and a forgotten PIN
-  needs the supervisor). Changing the PIN re-wraps the data key only.
+  that is still unlocked. Agreed 14 Dec 2026: no supervisor needed in that case. Changing the PIN re-wraps the data key only.
 - **PIN practice check every 30 days:** Shell asks for the PIN and checks it locally against `userSlot`. Correct →
-  `pinCheckedAt` updated. Forgotten → set a new PIN on this unlocked device (if the proposal above is accepted). Skippable twice, then asked daily.
+  `pinCheckedAt` updated. Forgotten → set a new PIN on this unlocked device. Skippable twice, then asked daily.
 
 ### Pack format (inside `.enc`)
 `{v:1, userId, deviceId, createdAt, records:[{app, store, recordId, updatedAt, deviceId, deleted, schema,
