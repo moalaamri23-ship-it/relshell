@@ -77,9 +77,15 @@ them the next time it loads inside Shell.
 | app → Shell | `{cfg:'backupHello', v:1, schema:{[store]:n}, count, newestUpdatedAt, pending}` | on every load in a frame, and after the app's database was found empty or wiped. `count` = records incl. tombstones |
 | Shell → app | `{cfg:'backupState', v:1, state, detail?}` | in reply to hello, and whenever the state changes. `state`: `off-no-teams` \| `locked` (waiting for PIN) \| `ok` \| `error` \| `paused` (daily cap reached) |
 | app → Shell | `{cfg:'backupPut', v:1, batchId, records: BackupRecord[]}` | when it has `pending` records **and** the last state was `ok` or `locked`: right after a real change, and after hello if `pending > 0`. ≤ 200 records and about 20 MB per message; split bigger batches. No timers, no polling |
-| Shell → app | `{cfg:'backupAck', v:1, batchId, state, recordIds, reason?}` | `queued` = safe in Shell's queue on this device (keep `pending`); `stored` = written to SharePoint: clear `pending` for those ids **if `updatedAt` did not change since**; `rejected` = bad record (`reason`), do not resend unchanged |
+| Shell → app | `{cfg:'backupAck', v:1, batchId, state, recordIds, records, reason?}` | `queued` = safe in Shell's queue on this device (keep `pending`); `stored` = written to SharePoint: clear `pending` for those ids **if `updatedAt` did not change since**; `rejected` = bad record (`reason`), do not resend unchanged |
 | Shell → app | `{cfg:'backupRestore', v:1, restoreId, records: BackupRecord[], final}` | after unlock, when SharePoint holds records the app lacks or newer ones (decided from hello). Sent in batches, `final:true` on the last |
 | app → Shell | `{cfg:'backupRestoreAck', v:1, restoreId, applied, skippedNewer, rejected:[{store, recordId, reason}]}` | after applying each restore batch |
+
+**Ack details (added 14 Dec 2026, additive, still v1):** Shell always acks a whole batch and sends both
+`recordIds` (bare ids, as first specified) and `records: [{store, recordId, updatedAt}]`. Apps should prefer
+`records` when present: clear `pending` only where `store + recordId` match and the local `updatedAt` equals the
+acked one. An ack for a batch sent before a reload can then be applied exactly. Shell dedupes puts by
+`app + store + recordId + updatedAt`, so a record resent after a reload costs nothing.
 
 **Applying a restore (app side):** for each record, look up `store + recordId` locally.
 - Missing locally: write it (`pending: false`). Tombstone: store the tombstone.
