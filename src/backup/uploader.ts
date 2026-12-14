@@ -80,7 +80,7 @@ export const refreshBackupState = async () => {
   if (!eligibleUser()) { setBackupState('off-no-teams', 'Not an OXY Teams account'); return }
   const tenantNote = OXY_TENANT_ID ? '' : ` Teams tenant: ${u.tenantId}`
   if (!loadShared().aiRouterUrl.trim()) { setBackupState('error', 'Set the OXY Connection Flow URL in Settings to turn backup on.'); return }
-  if (!(await localKey(u))) { setBackupState('locked', 'Set up or unlock backup with your 8-digit PIN.' + tenantNote); return }
+  if (!(await localKey(u))) { setBackupState('locked', 'Set up or unlock backup with your 6-digit PIN.' + tenantNote); return }
   const m = readMeta()
   setLastStored(m.lastStoredAt)
   if (m.failures >= BACKOFF_MIN.length) { setBackupState('error', 'Backup stopped after repeated failures. Press "Back up now" to try again.'); return }

@@ -3,7 +3,7 @@
  * runs off the main thread.
  *
  * - One random AES-256-GCM data key per person.
- * - userSlot: the data key encrypted with a key from the 8-digit PIN (PBKDF2-SHA256,
+ * - userSlot: the data key encrypted with a key from the 6-digit PIN (PBKDF2-SHA256,
  *   600,000 iterations, random 16-byte salt). The PIN is never stored or sent.
  * - recoverySlot: the data key encrypted with the TPR Recovery public key (RSA-OAEP 3072).
  * - Files: {format:'reliability.backup.enc', v:1, iv, ct}, fresh 12-byte IV each time.
@@ -24,7 +24,8 @@ const subtle = () => {
 
 const rand = (n: number) => globalThis.crypto.getRandomValues(new Uint8Array(n))
 
-export const isValidPin = (pin: string) => /^\d{8}$/.test(pin)
+export const PIN_LENGTH = 6
+export const isValidPin = (pin: string) => /^\d{6}$/.test(pin)
 
 export const newDataKey = () =>
   subtle().generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']) as Promise<CryptoKey>

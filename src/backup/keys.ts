@@ -84,7 +84,7 @@ const recoverySlotFor = async (flowUrl: string, dataKey: CryptoKey) => {
 
 /** First time: make the data key, protect it with the PIN, write the key file. */
 export const setUpBackup = async (flowUrl: string, user: LiveTeamsUser, pin: string): Promise<void> => {
-  if (!isValidPin(pin)) throw new Error('The PIN must be 8 digits.')
+  if (!isValidPin(pin)) throw new Error('The PIN must be 6 digits.')
   const dataKey = await newDataKey()
   const kdf = newKdf()
   const now = new Date().toISOString()
@@ -124,7 +124,7 @@ export const unlockBackup = async (flowUrl: string, user: LiveTeamsUser, pin: st
  * key here is still the one in the key file, then rewrites only the PIN slot.
  */
 export const changePin = async (flowUrl: string, user: LiveTeamsUser, newPin: string): Promise<void> => {
-  if (!isValidPin(newPin)) throw new Error('The PIN must be 8 digits.')
+  if (!isValidPin(newPin)) throw new Error('The PIN must be 6 digits.')
   const l = readLocal(user.id)
   if (!l) throw new Error('This device is not unlocked.')
   const got = await fetchKeyFile(flowUrl, user)

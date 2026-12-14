@@ -160,7 +160,7 @@ the supervisor can find a person.
 
 ### Encryption (WebCrypto, in the browser)
 - One random **AES-256-GCM data key** per user.
-- `userSlot`: data key wrapped with a key from the **8-digit PIN** via PBKDF2-SHA256, 600,000 iterations, random
+- `userSlot`: data key wrapped with a key from the **6-digit PIN** via PBKDF2-SHA256, 600,000 iterations, random
   16-byte salt. The PIN is never stored or sent.
 - `recoverySlot`: data key wrapped with the TPR Recovery public key (RSA-OAEP-3072, SHA-256).
 - Every `.enc` file: `{format:'reliability.backup.enc', v:1, iv, ct}` (JSON, base64 fields), AES-GCM with a fresh
