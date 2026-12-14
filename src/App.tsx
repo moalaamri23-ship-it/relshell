@@ -6,7 +6,10 @@ import { ManualViewer } from './components/ManualViewer'
 import { Icon } from './components/Icon'
 import { DEFAULT_APPS, STORAGE_KEY, isBuiltinApp } from './constants'
 import { loadShared, saveShared, settingsMessage, type SharedSettings } from './sharedSettings'
-import { fetchProfileName, getTeamsIdentity, loadIdentity, nameFromEmail, saveIdentity, type Identity } from './teamsIdentity'
+import { handleBackupMessage, onBackupStatus, refreshWaiting, setBackupState } from './backup/bridge'
+import type { BackupStatus } from './backup/types'
+import { OXY_TENANT_ID } from './backup/config'
+import { fetchProfileName, getLiveTeamsUser, getTeamsIdentity, loadIdentity, nameFromEmail, saveIdentity, type Identity } from './teamsIdentity'
 import type { AppConfig } from './types'
 import { storageGet, storageSet } from './safeStorage'
 import { PlannerView } from './components/PlannerView'
@@ -79,6 +82,8 @@ export default function App() {
   // at once; null in a browser, where the typed email stays in charge.
   const [identity, setIdentity] = useState<Identity | null>(loadIdentity)
   const [inTeams, setInTeams] = useState(false)
+  const [backup, setBackup] = useState<BackupStatus>({ state: 'off-no-teams', waiting: 0 })
+  useEffect(() => { void refreshWaiting(); return onBackupStatus(setBackup) }, [])
   const frameRefs = useRef(new Map<string, HTMLIFrameElement>())
   const rootRef = useRef<HTMLDivElement>(null)
 
@@ -120,6 +125,7 @@ export default function App() {
   // An app asks for the shared settings when it loads. Answer built-in origins only.
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
+      if (handleBackupMessage(e)) return
       if (handleReporterMessage(e)) return
       if (handleVibration(e)) return
       if (handleToolMessage(e)) return
@@ -158,6 +164,11 @@ export default function App() {
     let cancelled = false
     getTeamsIdentity().then(id => {
       if (cancelled) return
+      // Backup runs only with a live Teams context (docs/backup-protocol.md).
+      const live = getLiveTeamsUser()
+      if (!live) setBackupState('off-no-teams')
+      else if (OXY_TENANT_ID && live.tenantId.toLowerCase() !== OXY_TENANT_ID.toLowerCase()) setBackupState('off-no-teams', 'Not an OXY Teams account')
+      else setBackupState('locked', 'Backup upload is not switched on yet; changes wait on this device')
       let held = loadIdentity()
       if (id) {
         setInTeams(true)
@@ -337,6 +348,7 @@ export default function App() {
         <TopBar
           onSettingsOpen={() => setSettingsOpen(true)}
           welcomeName={welcomeName}
+          backup={backup}
           isFullscreen={isFullscreen}
           onFullscreenToggle={toggleFullscreen}
         />

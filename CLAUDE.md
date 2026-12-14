@@ -350,6 +350,13 @@ journal and speaks `backupHello / backupPut / backupAck / backupRestore / backup
 file layout, encryption, 8-digit PIN, load caps, supervisor reset) is `docs/backup-protocol.md`: change it only from
 a Shell session.
 
+Built so far (Shell side, `src/backup/`): live Teams user id + tenant (`getLiveTeamsUser`, never stored; tenant check
+`OXY_TENANT_ID` in `backup/config.ts`, empty until confirmed), the message bridge (`bridge.ts`, origin + iframe checked,
+app id from origin), the device queue (`queue.ts`, IndexedDB `backupQueue` / `backupSent`, dedupe by
+app+store+recordId+updatedAt) and the top-bar dot (`BackupDot.tsx`). In Teams the state is `locked` (records queue,
+nothing uploads yet); outside Teams `off-no-teams`. Not built yet: encryption, PIN, upload via `sp_files`, restore,
+Shell's own records, supervisor tools. Dev builds expose `window.__backupDev` for console tests.
+
 ## Install page (PWA)
 
 `/downloadapp` is `public/downloadapp.html`, a static page shared in Teams so

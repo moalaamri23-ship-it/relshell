@@ -1,6 +1,8 @@
 import { useState, useEffect } from 'react'
 import { Icon } from './Icon'
 import type { AppConfig } from '../types'
+import type { BackupStatus } from '../backup/types'
+import { BackupDot } from './BackupDot'
 
 interface TopBarProps {
   onSettingsOpen: () => void
@@ -10,6 +12,8 @@ interface TopBarProps {
   onFullscreenToggle?: () => void
   /** Shown as "Welcome <name>" on the shell's own screen. Blank hides it. */
   welcomeName?: string
+  /** Backup state for the status dot (docs/backup-protocol.md). */
+  backup?: BackupStatus
 }
 
 export const TopBar = ({
@@ -19,6 +23,7 @@ export const TopBar = ({
   isFullscreen = false,
   onFullscreenToggle,
   welcomeName = '',
+  backup,
 }: TopBarProps) => {
   const [now, setNow] = useState(new Date())
 
@@ -79,6 +84,8 @@ export const TopBar = ({
         </div>
 
         <div className="w-px h-5 bg-slate-800 hidden sm:block" />
+
+        {!activeApp && backup && <BackupDot status={backup} />}
 
         {onFullscreenToggle && (
           <button

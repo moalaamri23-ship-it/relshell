@@ -40,6 +40,15 @@ export const nameFromEmail = (email: string): string => {
     .join(' ')
 }
 
+/**
+ * The user from this page load's live Teams context, never from storage: backup
+ * (docs/backup-protocol.md) keys a person's files by `id` (Entra object id) and runs
+ * only while this is set. Null until getTeamsIdentity() has answered, and outside Teams.
+ */
+export interface LiveTeamsUser { id: string; tenantId: string; email: string; name: string }
+let liveTeamsUser: LiveTeamsUser | null = null
+export const getLiveTeamsUser = (): LiveTeamsUser | null => liveTeamsUser
+
 /** Ask Teams who the user is. Resolves null outside Teams. */
 export const getTeamsIdentity = async (): Promise<Identity | null> => {
   if (!IN_FRAME) return null
@@ -53,6 +62,9 @@ export const getTeamsIdentity = async (): Promise<Identity | null> => {
     const user = ctx.user
     const email = (user?.userPrincipalName || user?.loginHint || '').trim()
     if (!EMAIL_RE.test(email)) return null
+    const id = (user?.id || '').trim()
+    const tenantId = (user?.tenant?.id || '').trim()
+    if (id && tenantId) liveTeamsUser = { id, tenantId, email, name: tidyName(user?.displayName) }
     return { email, name: tidyName(user?.displayName) }
   } catch {
     return null
