@@ -6,9 +6,11 @@ import { ManualViewer } from './components/ManualViewer'
 import { Icon } from './components/Icon'
 import { DEFAULT_APPS, STORAGE_KEY, isBuiltinApp } from './constants'
 import { loadShared, saveShared, settingsMessage, type SharedSettings } from './sharedSettings'
-import { handleBackupMessage, onBackupStatus, refreshWaiting, setBackupState } from './backup/bridge'
+import { handleBackupMessage, onBackupStatus, refreshWaiting } from './backup/bridge'
+import { backUpNow, refreshBackupState, startBackup } from './backup/uploader'
+import { pinCheckDue } from './backup/keys'
+import { PinDialog, type PinMode } from './components/PinDialog'
 import type { BackupStatus } from './backup/types'
-import { OXY_TENANT_ID } from './backup/config'
 import { fetchProfileName, getLiveTeamsUser, getTeamsIdentity, loadIdentity, nameFromEmail, saveIdentity, type Identity } from './teamsIdentity'
 import type { AppConfig } from './types'
 import { storageGet, storageSet } from './safeStorage'
@@ -84,6 +86,7 @@ export default function App() {
   const [inTeams, setInTeams] = useState(false)
   const [backup, setBackup] = useState<BackupStatus>({ state: 'off-no-teams', waiting: 0 })
   useEffect(() => { void refreshWaiting(); return onBackupStatus(setBackup) }, [])
+  const [pinMode, setPinMode] = useState<PinMode | null>(null)
   const frameRefs = useRef(new Map<string, HTMLIFrameElement>())
   const rootRef = useRef<HTMLDivElement>(null)
 
@@ -165,11 +168,10 @@ export default function App() {
     getTeamsIdentity().then(id => {
       if (cancelled) return
       // Backup runs only with a live Teams context (docs/backup-protocol.md).
-      const live = getLiveTeamsUser()
-      if (!live) setBackupState('off-no-teams')
-      else if (OXY_TENANT_ID && live.tenantId.toLowerCase() !== OXY_TENANT_ID.toLowerCase()) setBackupState('off-no-teams', 'Not an OXY Teams account')
-      else setBackupState('locked', 'Backup upload is not switched on yet; changes wait on this device.' +
-        (OXY_TENANT_ID ? '' : ` Teams tenant: ${live.tenantId}`))
+      void startBackup().then(() => {
+        const live = getLiveTeamsUser()
+        if (!cancelled && live && pinCheckDue(live)) setPinMode('practice')
+      })
       let held = loadIdentity()
       if (id) {
         setInTeams(true)
@@ -190,6 +192,7 @@ export default function App() {
   const saveSharedSettings = (next: SharedSettings) => {
     setShared(next)
     lookupName(next)
+    void refreshBackupState()
   }
 
   // The address-book name when known for this email, else one read from the email.
@@ -350,6 +353,10 @@ export default function App() {
           onSettingsOpen={() => setSettingsOpen(true)}
           welcomeName={welcomeName}
           backup={backup}
+          onBackupAction={a => {
+            if (a === 'now') void backUpNow()
+            else setPinMode(a === 'pin' ? 'start' : 'change')
+          }}
           isFullscreen={isFullscreen}
           onFullscreenToggle={toggleFullscreen}
         />
@@ -426,6 +433,15 @@ export default function App() {
 
       {manualApp && (
         <ManualViewer app={manualApp} onClose={() => setManualApp(null)} />
+      )}
+
+      {pinMode && getLiveTeamsUser() && (
+        <PinDialog
+          mode={pinMode}
+          user={getLiveTeamsUser()!}
+          flowUrl={shared.aiRouterUrl}
+          onClose={() => { setPinMode(null); void refreshBackupState() }}
+        />
       )}
     </div>
   )

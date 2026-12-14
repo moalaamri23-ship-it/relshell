@@ -9,12 +9,12 @@ import type { BackupStatus } from '../backup/types'
 const look = (s: BackupStatus): { dot: string; label: string } => {
   if (s.state === 'off-no-teams') return { dot: 'bg-slate-500', label: 'Backup off – open in Teams' }
   if (s.state === 'error' || s.state === 'paused') return { dot: 'bg-red-500', label: 'Backup needs attention' }
+  if (s.state === 'locked') return { dot: 'bg-red-500', label: 'Backup needs your PIN' }
   if (s.waiting > 0) return { dot: 'bg-amber-400', label: `${s.waiting} waiting for backup` }
-  if (s.state === 'locked') return { dot: 'bg-amber-400', label: 'Backup waiting' }
   return { dot: 'bg-emerald-500', label: 'Backed up' }
 }
 
-export const BackupDot = ({ status }: { status: BackupStatus }) => {
+export const BackupDot = ({ status, onAction }: { status: BackupStatus; onAction?: (a: 'now' | 'pin' | 'change-pin') => void }) => {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   const { dot, label } = look(status)
@@ -47,6 +47,24 @@ export const BackupDot = ({ status }: { status: BackupStatus }) => {
           )}
           {status.lastStoredAt && (
             <p className="mt-1 text-slate-500">Last backup {new Date(status.lastStoredAt).toLocaleString()}</p>
+          )}
+          {onAction && status.state === 'locked' && (
+            <button onClick={() => { setOpen(false); onAction('pin') }}
+              className="mt-3 w-full rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 hover:bg-slate-200">
+              Set up or unlock backup
+            </button>
+          )}
+          {onAction && (status.state === 'ok' || status.state === 'error' || status.state === 'paused') && (
+            <div className="mt-3 flex gap-2">
+              <button onClick={() => { setOpen(false); onAction('now') }}
+                className="flex-1 rounded-md bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 hover:bg-slate-200">
+                Back up now
+              </button>
+              <button onClick={() => { setOpen(false); onAction('change-pin') }}
+                className="flex-1 rounded-md border border-slate-600 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-800">
+                Change PIN
+              </button>
+            </div>
           )}
           {status.state === 'off-no-teams' && (
             <p className="mt-2 text-slate-400">Backup runs only when Reliability Shell is opened inside Microsoft Teams. Your apps keep their changes until then.</p>

@@ -350,12 +350,20 @@ journal and speaks `backupHello / backupPut / backupAck / backupRestore / backup
 file layout, encryption, 8-digit PIN, load caps, supervisor reset) is `docs/backup-protocol.md`: change it only from
 a Shell session.
 
-Built so far (Shell side, `src/backup/`): live Teams user id + tenant (`getLiveTeamsUser`, never stored; tenant check
-`OXY_TENANT_ID` in `backup/config.ts`, empty until confirmed), the message bridge (`bridge.ts`, origin + iframe checked,
-app id from origin), the device queue (`queue.ts`, IndexedDB `backupQueue` / `backupSent`, dedupe by
-app+store+recordId+updatedAt) and the top-bar dot (`BackupDot.tsx`). In Teams the state is `locked` (records queue,
-nothing uploads yet); outside Teams `off-no-teams`. Not built yet: encryption, PIN, upload via `sp_files`, restore,
-Shell's own records, supervisor tools. Dev builds expose `window.__backupDev` for console tests.
+Built so far (Shell side, `src/backup/`):
+- `getLiveTeamsUser` (teamsIdentity.ts): Teams user id + tenant from this load's context, never stored. Tenant check
+  `OXY_TENANT_ID` in `backup/config.ts`, empty until confirmed (the dot shows the tenant id meanwhile).
+- `bridge.ts`: backup messages, origin + own-iframe checked, app id from origin; `queue.ts`: IndexedDB `backupQueue` /
+  `backupSent`, dedupe by app+store+recordId+updatedAt.
+- `crypto.ts` / `keys.ts`: AES-GCM data key, 8-digit PIN slot (PBKDF2 600k), recovery slot once `_recovery/public.json`
+  exists; key file `keyfile.json` in `<email>__<entra id>/`; data key kept on the device (`reliability-hub-backup-key`).
+- `uploader.ts`: 60 s quiet wait, one encrypted pack per run, big parts to `blobs/` in 5 MB pieces, 6 calls/h and 40/day,
+  backoff 5/15/60 min, Web Locks, `stored` acks back to the apps by batch. `spFiles.ts`: router `sp_files` client.
+- `BackupDot.tsx` (status + Back up now / Change PIN / Set up or unlock) and `PinDialog.tsx` (setup, unlock, change,
+  30-day practice check).
+- Not built yet: restore, compaction, Shell's own records, supervisor tools.
+- Dev builds only: `window.__backupDev` and `window.__setLiveTeamsUserForDev(user)` for console tests (e.g. against a
+  fake `sp_files` server on localhost).
 
 ## Install page (PWA)
 

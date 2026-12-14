@@ -16,6 +16,8 @@ import type { BackupRecord } from './types'
 export interface QueuedRecord extends BackupRecord {
   app: string
   queuedAt: number
+  /** The app's batch this version came in, so the later `stored` ack names it. */
+  batchId: string
 }
 
 export type PutOutcome = 'queued' | 'stored'
@@ -43,7 +45,7 @@ const req = <T>(r: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
  * Queue one app's records. Per record: 'stored' when that exact version (or newer) is
  * already in SharePoint, else 'queued' (also when a same-or-newer version already waits).
  */
-export const enqueue = async (app: string, records: BackupRecord[]): Promise<PutOutcome[]> => {
+export const enqueue = async (app: string, batchId: string, records: BackupRecord[]): Promise<PutOutcome[]> => {
   const d = await db()
   const t = d.transaction([BACKUP_QUEUE, BACKUP_SENT], 'readwrite')
   const q = t.objectStore(BACKUP_QUEUE)
@@ -54,7 +56,7 @@ export const enqueue = async (app: string, records: BackupRecord[]): Promise<Put
     if (typeof stored === 'number' && stored >= r.updatedAt) return 'stored'
     const waiting = await req(q.get([app, r.store, r.recordId])) as QueuedRecord | undefined
     if (waiting && waiting.updatedAt >= r.updatedAt) return 'queued'
-    q.put({ ...r, app, queuedAt: now } satisfies QueuedRecord)
+    q.put({ ...r, app, batchId, queuedAt: now } satisfies QueuedRecord)
     return 'queued'
   }))
   await done(t)

@@ -66,6 +66,36 @@ export const setBackupState = (state: BackupStateName, detail?: string) => {
   broadcastState()
 }
 
+/** Tell an app its records are stored (or rejected) after an upload. */
+export const ackStored = (
+  app: string, batchId: string,
+  records: { store: string; recordId: string; updatedAt: number }[],
+  state: 'stored' | 'rejected' = 'stored', reason?: string,
+) => {
+  const def = DEFAULT_APPS.find(a => a.id === app)
+  if (!def || !records.length) return
+  const origin = new URL(def.url).origin
+  const msg = {
+    cfg: 'backupAck', v: 1, batchId, state,
+    recordIds: records.map(r => r.recordId),
+    records: records.map(r => ({ store: r.store, recordId: r.recordId, updatedAt: r.updatedAt })),
+    ...(reason ? { reason } : {}),
+  }
+  for (const f of Array.from(document.querySelectorAll('iframe'))) {
+    try { if (new URL(f.src).origin === origin) f.contentWindow?.postMessage(msg, origin) } catch { /* not loaded */ }
+  }
+}
+
+export const setLastStored = (at: number | undefined) => {
+  if (status.lastStoredAt === at) return
+  status = { ...status, lastStoredAt: at }
+  emit()
+}
+
+let queuedHook: (() => void) | null = null
+/** Called after records are queued (the uploader schedules itself). */
+export const onQueued = (fn: () => void) => { queuedHook = fn }
+
 export const refreshWaiting = async () => {
   try {
     const waiting = await queuedCount()
@@ -100,10 +130,11 @@ const onPut = async (app: string, win: Window, origin: string, m: Record<string,
   if (!accepting()) return
   if (!good.length) return
   try {
-    const outcomes = await enqueue(app, good)
+    const outcomes = await enqueue(app, batchId, good)
     reply('stored', good.filter((_, i) => outcomes[i] === 'stored'))
     reply('queued', good.filter((_, i) => outcomes[i] === 'queued'))
     void refreshWaiting()
+    queuedHook?.()
   } catch (e) {
     // Shell storage blocked: the app keeps them pending; say nothing it would act on.
     console.warn('[backup] could not queue', app, e)
@@ -136,5 +167,7 @@ export const handleBackupMessage = (e: MessageEvent): boolean => {
 
 // Dev only: lets a test drive the bridge from the console (not in production builds).
 if (import.meta.env.DEV) {
-  (window as unknown as Record<string, unknown>).__backupDev = { handleBackupMessage, setBackupState, backupStatus, appHellos }
+  void import('./uploader').then(u => {
+    (window as unknown as Record<string, unknown>).__backupDev = { handleBackupMessage, setBackupState, backupStatus, appHellos, uploader: u }
+  })
 }

@@ -151,7 +151,8 @@ Reliability Shell Backups/
                                    userSlot:{iv, wrapped}, recoverySlot:{wrapped, fingerprint},
                                    nextRecoverySlot?, pinCheckedAt }
     packs/<yyyymmddThhmmss>-<deviceId8>-<n>.enc   one encrypted pack per upload (write-once)
-    blobs/<sha256>.enc            records' binary parts over 256 KB (content-addressed, write-once)
+    blobs/<sha256>.<part>.enc     binary parts over 256 KB, and record data over 1 MB, in 5 MB parts
+                                  (content-addressed, write-once; part 0, 1, …)
     snapshot.enc                  compaction of older packs (see below)
 ```
 File and folder names carry no work content (no tags, FIR numbers, dates of work). Folder names carry email so
@@ -168,11 +169,15 @@ the supervisor can find a person.
   new device or after the cache is cleared. It stays extractable so a forgotten PIN can be replaced on a device
   that is still unlocked. Agreed 14 Dec 2026: no supervisor needed in that case. Changing the PIN re-wraps the data key only.
 - **PIN practice check every 30 days:** Shell asks for the PIN and checks it locally against `userSlot`. Correct →
-  `pinCheckedAt` updated. Forgotten → set a new PIN on this unlocked device. Skippable twice, then asked daily.
+  `pinCheckedAt` updated. Forgotten → set a new PIN on this unlocked device. Skip → asked again in 3 days; after two
+  skips, daily.
 
 ### Pack format (inside `.enc`)
-`{v:1, userId, deviceId, createdAt, records:[{app, store, recordId, updatedAt, deviceId, deleted, schema,
-data | blobRef}]}`; `blobRef = {sha256, size, mime}`. One pack may hold records from several apps.
+`{v:1, userId, deviceId, createdAt, records:[{app, store, recordId, updatedAt, deviceId, deleted, schema, data}]}`.
+Inside `data`, binary values become `{__bin:'inline', kind, mime, size, b64}` (≤ 256 KB) or
+`{__bin:'ref', kind, mime, size, sha256, parts}` (stored in `blobs/`); `kind` is `blob` / `ab` (ArrayBuffer) / `u8`
+(typed array) so restore rebuilds the same type. A record whose data is over 1 MB as JSON is stored whole as
+`{__bin:'ref', kind:'json', …}`, so packs stay small. One pack may hold records from several apps.
 
 ### Sync rules (load limits, agreed)
 - **Only changes travel.** Shell sends nothing when its queue is empty. No timers, no polling of SharePoint.
@@ -189,7 +194,7 @@ data | blobRef}]}`; `blobRef = {sha256, size, mime}`. One pack may hold records 
   tombstones win when newer) → send each app its records → blobs fetched as needed.
 - **Compaction:** when a person has more than 30 packs, Shell writes `snapshot.enc` (latest version of every record,
   with a list of the packs it covers), then recycles the covered packs, at most 2 deletes per sync run.
-- **Browser load:** encryption and packing run in a Web Worker, at idle time. Only one Shell window per browser
+- **Browser load:** encryption runs in WebCrypto, which works off the main thread; packing is small JSON work. Only one Shell window per browser
   syncs (Web Locks API, lock `reliability-backup`).
 - Shell keeps nothing it relies on: SharePoint is the authority. A wiped Shell database is safe; apps resend their
   `pending` records.

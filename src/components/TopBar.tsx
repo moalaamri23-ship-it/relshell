@@ -14,6 +14,7 @@ interface TopBarProps {
   welcomeName?: string
   /** Backup state for the status dot (docs/backup-protocol.md). */
   backup?: BackupStatus
+  onBackupAction?: (a: 'now' | 'pin' | 'change-pin') => void
 }
 
 export const TopBar = ({
@@ -24,6 +25,7 @@ export const TopBar = ({
   onFullscreenToggle,
   welcomeName = '',
   backup,
+  onBackupAction,
 }: TopBarProps) => {
   const [now, setNow] = useState(new Date())
 
@@ -85,7 +87,7 @@ export const TopBar = ({
 
         <div className="w-px h-5 bg-slate-800 hidden sm:block" />
 
-        {!activeApp && backup && <BackupDot status={backup} />}
+        {!activeApp && backup && <BackupDot status={backup} onAction={onBackupAction} />}
 
         {onFullscreenToggle && (
           <button

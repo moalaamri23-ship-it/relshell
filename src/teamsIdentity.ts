@@ -49,6 +49,11 @@ export interface LiveTeamsUser { id: string; tenantId: string; email: string; na
 let liveTeamsUser: LiveTeamsUser | null = null
 export const getLiveTeamsUser = (): LiveTeamsUser | null => liveTeamsUser
 
+// Dev only: a console test can pretend to be inside Teams (never in production builds).
+if (import.meta.env.DEV) {
+  (window as unknown as Record<string, unknown>).__setLiveTeamsUserForDev = (u: LiveTeamsUser | null) => { liveTeamsUser = u }
+}
+
 /** Ask Teams who the user is. Resolves null outside Teams. */
 export const getTeamsIdentity = async (): Promise<Identity | null> => {
   if (!IN_FRAME) return null
